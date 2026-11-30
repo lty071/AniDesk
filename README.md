@@ -1,43 +1,45 @@
-# AniDesk
+# AniDesk · 桌面追番手账
 
-AniDesk 是一款 Windows 10/11 x64 便携追番工具。追新番时可以看本周哪天更新，补旧番时可以接着上次的集数看。看完的作品可以按月份收藏，留下评分和长篇感想。番剧资料来自 Bangumi，逐集日程来自 AniList，个人记录保存在本机。
+今晚哪部更新？上次关掉播放页时看到哪儿了？AniDesk 把新番的放送日历、旧番的观看进度和看完后的感想放在一个 Windows 桌面应用里。下载一个 EXE 就能用，记录保存在程序旁边的 `data/` 文件夹。
 
-## 下载与启动
+**[下载 Windows 便携版](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-v0.2.2.exe)** · [下载 Chrome / Edge 扩展](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-browser-extension-v0.2.2.zip) · [所有版本](https://github.com/lty071/AniDesk/releases)
 
-| 下载 | 用途 |
-| --- | --- |
-| [Windows 便携版 EXE](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-v0.2.2.exe) | 将文件放进有写入权限的文件夹，双击启动。无需安装 Python。 |
-| [Chrome / Edge 观看记录扩展 ZIP](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-browser-extension-v0.2.2.zip) | 可选。解压后加载扩展，从 AniDesk 打开支持的 AGE 播放页即可关联作品。 |
+## 追新番，看这一周的放送表
 
-这两个文件配套使用，版本均为 **v0.2.2**。扩展目前为试用版。其他版本、更新说明及文件校验值见 [GitHub Releases](https://github.com/lty071/AniDesk/releases)。
+在「本季番剧」按季度找番，点一次追更，打开「我的追更」就能按本地时间看这周的安排。图里《海风来信》排在周一 20:30，点开卡片，右边就是第 8 集的详情和自己保存的播放地址。日程有变时可以手动改时间。只有参考星期或预计时间时，日历会单独标明。
 
-## 从一部作品开始
+![AniDesk 每周放送日历，周一 20:30 的《海风来信》第 8 集已被选中，右侧可打开播放地址](docs/images/weekly-calendar.webp)
 
-1. **追新番**　在「本季番剧」选择年份和季度，搜索作品并加入追更。打开「我的追更」查看每周放送日历。缺少日程的作品仍可在「全部追更」找到。作品详情可保存多个播放地址。
-2. **补旧番**　在「补番列表」搜索添加或手动录入作品，保存播放地址和已看集数。使用配套扩展时，可从详情里的「打开上次观看地址」回到上次记录的集数。
-3. **写观后感**　看完后将作品移入「已看仓库」，填写日期、可选评分和感想。长文编辑器支持查找、替换和 `Ctrl+S` 保存。
-4. **保留记录**　程序把数据库、封面和设置写在 EXE 旁边的 `data/`。升级时先从托盘退出，备份这个目录，将新版 EXE 放在原目录再启动。
+## 补旧番，记住看到哪一集、哪一秒
 
-完整操作、备份和迁移见 [桌面版使用手册](read.md)。扩展安装、权限说明及断线重试见 [浏览器扩展使用手册](browser-extension/README.md)。
+《海风来信》已经看完 12 集，第 13 集看到 **08:25** 时关了网页。「补番列表」把两条记录分开保存。下次点「打开上次观看地址」就能回到第 13 集，是否自动跳到 08:25 取决于网站播放器。平时也可以用「看完下一集 +1」手动记进度。
 
-## 开发与验证
+![深色主题的补番列表，《海风来信》已看至第 12 集，右侧显示第 13 集看到 08:25 和打开上次观看地址按钮](docs/images/watch-progress.webp)
 
-`anidesk_py/` 是当前桌面端，使用 Python 3.13、PySide6 和 SQLite。`browser-extension/` 是 Manifest V3 扩展，使用原生 JavaScript。`src/` 和 `src-tauri/` 保留早期 Tauri 实现。
+**看进度是怎么记下来的。** 从 AniDesk 打开已保存的 AGE 分集地址，配套扩展会关联当前作品。点播放页上的 **A** 就能看到最近同步了什么。桌面端暂时离线时，扩展会先保存记录，等连接恢复后重试。
 
-在 Windows 的仓库根目录运行：
+![本地示例播放页上的实际扩展浮窗，显示已连接、自动保存中，以及第 13 集 08:25 的同步结果](docs/images/browser-sync.webp)
 
-```powershell
-py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r .\anidesk_py\requirements.lock
-.\.venv\Scripts\python.exe -m pip install --no-build-isolation -e "./anidesk_py[dev]"
-.\.venv\Scripts\python.exe .\anidesk_py\run_anidesk.py
-```
+扩展目前只适配 AGE 分集页，处于试用阶段。第一次使用需要在 Chrome 或 Edge 中加载解压后的扩展并允许自动检测。特殊播放器可以手动标记看完。[扩展安装与配对步骤](browser-extension/README.md)
 
-桌面测试使用 pytest，扩展测试使用 Node.js 内置测试运行器：
+## 看完以后，把评分和感想收进仓库
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest .\anidesk_py\tests
-node --test browser-extension/tests/*.test.cjs
-```
+作品看完后，选个日期移入「已看仓库」。按月份翻看海报，角上的数字就是自己打的分。点「阅读全文 / 编辑」可以打开独立的长文编辑器，写到一半按 `Ctrl+S` 保存，也可以导出 TXT。
 
-Windows 单文件打包命令和数据目录说明见 [桌面端开发文档](anidesk_py/README.md)。
+![樱花主题的已看仓库按月份排列，海报上显示 9.2 和 8.8 分，右栏可编辑看完日期、评分与观后感](docs/images/watch-journal.webp)
+
+截图来自 v0.2.2，使用项目内置插画和虚构观看记录。扩展浮窗展示在本地示例播放页上。三张桌面截图分别使用「夏日汽水」「星空放映室」和「樱花日常」主题。
+
+## 安装、升级与备份
+
+- **首次使用**　将 EXE 放到有写入权限的文件夹，双击启动。支持 Windows 10/11 x64，无需安装 Python。浏览器扩展可按需安装。
+- **升级或换电脑**　先从托盘退出 AniDesk，备份 EXE 旁的整个 `data/` 文件夹。升级时把新版 EXE 放在它旁边，换电脑时把两者一起带走。
+- **只迁移作品记录**　在设置里分别导出追更、补番或仓库的 `.anibackup`，再在目标电脑导入。自定义封面和外观设置可随整个 `data/` 一起备份。
+
+[桌面版使用手册](read.md) · [v0.2.2 更新说明与文件校验值](https://github.com/lty071/AniDesk/releases/tag/v0.2.2)
+
+## 源码与开发
+
+桌面端位于 `anidesk_py/`，使用 Python 3.13、PySide6 和 SQLite。番剧资料来自 Bangumi，逐集日程来自 AniList。浏览器扩展位于 `browser-extension/`，采用 Manifest V3。`src/` 和 `src-tauri/` 保留早期 Tauri 实现。
+
+[源码运行、测试与 Windows 打包](anidesk_py/README.md) · [Git 协作与版本发布](CONTRIBUTING.md)
