@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 
 from anidesk.domain.models import AppSettings, FollowedAnime, ReminderItem
 from anidesk.domain.ports import Repository
-from .timeutil import parse_iso, utc_now_iso
+from .timeutil import parse_iso
 
 TWO_HOURS = timedelta(hours=2)
 
@@ -31,6 +31,7 @@ def _reminder_item(item: FollowedAnime, schedule_id: str, episode: int, air_at: 
         default_url=default_link.url if default_link else None,
         links=list(item.links),
         already_aired=now >= parse_iso(air_at),
+        estimated=schedule_id.startswith("estimated:"),
     )
 
 
@@ -43,8 +44,9 @@ def due_reminders(
     result: list[ReminderItem] = []
     for item in followed:
         follow = item.follow
-        if not follow.reminder_enabled:
-            continue
+        # Per-title reminder controls were removed in v0.1.5. Keep the stored
+        # flag readable for backup compatibility, while the global notification
+        # setting is now the only notification switch exposed to users.
         if follow.snoozed_until:
             try:
                 if parse_iso(follow.snoozed_until) > now:
@@ -53,12 +55,14 @@ def due_reminders(
                 pass
         valid_schedules = []
         for schedule in item.schedules:
+            if schedule.source.value == "estimated":
+                continue
             try:
                 if parse_iso(schedule.air_at) >= now - TWO_HOURS:
                     valid_schedules.append(schedule)
             except ValueError:
                 continue
-        valid_schedules.sort(key=lambda schedule: schedule.air_at)
+        valid_schedules.sort(key=lambda schedule: parse_iso(schedule.air_at))
         automatic = valid_schedules[0] if valid_schedules else None
         if follow.manual_air_at:
             schedule_id = f"manual:{item.anime.id}:{follow.manual_air_at}"
@@ -76,11 +80,12 @@ def due_reminders(
             air_time = parse_iso(air_at)
         except ValueError:
             continue
-        lead = timedelta(minutes=follow.reminder_minutes or settings.reminder_minutes)
-        if now < air_time - lead or now > air_time + TWO_HOURS:
+        # Keep old reminder-minute fields readable for existing backups, but
+        # reminders now start at the actual airing time with no advance offset.
+        if now < air_time or now > air_time + TWO_HOURS:
             continue
         result.append(_reminder_item(item, schedule_id, episode, air_at, now))
-    return sorted(result, key=lambda item: item.air_at)
+    return sorted(result, key=lambda item: parse_iso(item.air_at))
 
 
 def daily_updates(
@@ -121,9 +126,10 @@ def daily_updates(
 
 
 class ReminderService:
-    def __init__(self, repository: Repository, settings: Callable[[], AppSettings]) -> None:
+    def __init__(self, repository: Repository, settings: Callable[[], AppSettings], decorate=None) -> None:
         self.repository = repository
         self.settings = settings
+        self.decorate = decorate
 
     def check(self, current_time: datetime | None = None) -> list[ReminderItem]:
         items, _updates = self.check_with_updates(current_time)
@@ -134,7 +140,7 @@ class ReminderService:
     ) -> tuple[list[ReminderItem], list[ReminderItem]]:
         followed = self.repository.get_following()
         items = due_reminders(followed, self.settings(), current_time)
-        updates = daily_updates(followed, current_time)
+        updates = daily_updates(self.decorate(followed, current_time) if self.decorate else followed, current_time)
         for item in items:
             self.repository.update_follow(
                 item.anime_id,

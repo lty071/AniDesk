@@ -6,7 +6,8 @@ import sys
 from importlib import resources
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QUrl
+from PySide6.QtCore import QSettings, QUrl, QLockFile, QStandardPaths
+import hashlib
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
@@ -80,28 +81,39 @@ class SingleInstance:
     def __init__(self, name: str = "com.anidesk.desktop") -> None:
         self.name = name
         self.server = QLocalServer()
+        key = hashlib.sha256(name.encode()).hexdigest()
+        self.lock = QLockFile(str(Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation)) / f"anidesk-{key}.lock"))
+        self.lock.setStaleLockTime(0)
 
     def acquire(self, activate_callback) -> bool:
-        if self.server.listen(self.name):
+        # Windows named pipes can have multiple listeners. Listening alone is
+        # not a uniqueness check; take an atomic process lock first.
+        if self.lock.tryLock(0):
+            if not self.server.listen(self.name):
+                self.lock.unlock()
+                raise RuntimeError("无法建立 AniDesk 单实例服务")
             self.server.newConnection.connect(lambda: self._receive(activate_callback))
             return True
         socket = QLocalSocket()
-        socket.connectToServer(self.name)
-        if socket.waitForConnected(500):
-            socket.write(b"activate")
-            socket.waitForBytesWritten(500)
-            socket.disconnectFromServer()
-            return False
-        QLocalServer.removeServer(self.name)
-        if not self.server.listen(self.name):
-            raise RuntimeError("无法建立 AniDesk 单实例服务")
-        self.server.newConnection.connect(lambda: self._receive(activate_callback))
-        return True
+        for _ in range(20):
+            socket.abort()
+            socket.connectToServer(self.name)
+            if socket.waitForConnected(250):
+                socket.write(b"activate")
+                socket.waitForBytesWritten(500)
+                socket.disconnectFromServer()
+                return False
+            import time
+            time.sleep(0.1)
+        raise RuntimeError("AniDesk 已在运行，但暂时无法唤起窗口，请从系统托盘打开。")
+
+    def close(self):
+        self.server.close()
+        self.lock.unlock()
 
     def _receive(self, activate_callback) -> None:
         socket = self.server.nextPendingConnection()
         if socket:
-            socket.waitForReadyRead(100)
-            socket.readAll()
             socket.disconnectFromServer()
+            socket.deleteLater()
         activate_callback()

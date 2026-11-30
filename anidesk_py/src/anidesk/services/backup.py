@@ -4,9 +4,10 @@ import base64
 import hashlib
 import io
 import json
+import math
 import re
 import zipfile
-from dataclasses import replace
+from dataclasses import replace, asdict
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -18,12 +19,14 @@ from anidesk.domain.models import (
     ArchiveRecord,
     ArchivedAnime,
     BackupKind,
+    BrowserWatch,
     EpisodeSchedule,
     FollowRecord,
     FollowedAnime,
     PlaybackLink,
     ScheduleSource,
     Season,
+    AiringInfo,
 )
 from anidesk.domain.ports import Repository
 from anidesk.platform.paths import backup_dir
@@ -110,6 +113,7 @@ def _archive_dict(record: ArchiveRecord) -> dict[str, Any]:
         "animeId": record.anime_id,
         "finishedAt": record.finished_at,
         "note": record.note,
+        "rating": record.rating,
         "source": record.source,
         "updatedAt": record.updated_at,
     }
@@ -137,6 +141,25 @@ def _anime_from(raw: dict[str, Any]) -> Anime:
         )
     except (TypeError, ValueError) as error:
         raise BackupError("番剧记录字段无效") from error
+
+
+def _browser_watch_from(raw, anime_id: str) -> BrowserWatch | None:
+    if not isinstance(raw, dict):
+        raise BackupError("上次观看记录无效")
+    if not raw.get("lastWatchedUrl"):
+        return None
+    from anidesk.services.browser_bridge import validate_completion
+    try:
+        watched = raw.get("watchedEpisode", 0)
+        completed = raw.get("lastWatchCompleted", True)
+        if type(watched) is not int or not 0 <= watched <= 100000 or type(completed) is not bool:
+            raise ValueError("播放状态无效")
+        data = validate_completion(dict(anime_id=anime_id, url=raw["lastWatchedUrl"],
+            episode=raw.get("lastWatchedEpisode"), completed_at=raw.get("lastWatchedAt"),
+            event_id="backup-validation", position_seconds=raw.get("lastPositionSeconds", 0)))
+    except (TypeError, ValueError) as error:
+        raise BackupError("上次观看记录无效") from error
+    return BrowserWatch(watched, data["url"], data["episode"], data["completed_at"], data["position_seconds"], completed)
 
 
 def _follow_from(raw: dict[str, Any], anime_id: str) -> FollowRecord:
@@ -188,12 +211,16 @@ def _link_from(raw: dict[str, Any], anime_id: str) -> PlaybackLink:
 
 def _archive_from(raw: dict[str, Any], anime_id: str) -> ArchiveRecord:
     try:
+        rating = float(raw["rating"]) if raw.get("rating") is not None else None
+        if rating is not None and (not math.isfinite(rating) or not 0 <= rating <= 10 or round(rating, 1) != rating):
+            raise ValueError("评分无效")
         return ArchiveRecord(
             anime_id=anime_id,
             finished_at=str(raw["finishedAt"]),
             note=str(raw.get("note") or ""),
             source=str(raw.get("source") or "imported"),
             updated_at=str(raw["updatedAt"]),
+            rating=rating,
         )
     except (KeyError, TypeError, ValueError) as error:
         raise BackupError("仓库记录字段无效") from error
@@ -211,33 +238,46 @@ class BackupService:
         self.snapshots = snapshots or backup_dir()
         self.snapshots.mkdir(parents=True, exist_ok=True)
 
-    def create(self, kind: BackupKind) -> bytes:
+    def create(self, kind: BackupKind, *, include_covers: bool = False) -> bytes:
         records: list[dict[str, Any]] = []
         files: dict[str, str] = {}
         embedded: dict[str, bytes] = {}
         source: list[FollowedAnime] | list[ArchivedAnime]
-        source = self.repository.get_following() if kind is BackupKind.FOLLOWING else self.repository.get_archive()
+        source = (self.repository.get_following() if kind is BackupKind.FOLLOWING else
+                  self.repository.get_backlog() if kind is BackupKind.BACKLOG else self.repository.get_archive())
         for item in source:
-            cover_bytes, extension = self._cover_bytes(item.anime)
+            cover_bytes, extension = self._cover_bytes(item.anime) if include_covers else (None, "jpg")
             cover_file: str | None = None
             if cover_bytes:
                 safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", item.anime.id)
                 cover_file = f"covers/{safe_id}.{extension}"
                 embedded[cover_file] = cover_bytes
                 files[cover_file] = hashlib.sha256(cover_bytes).hexdigest()
-            anime = replace(item.anime, cover_data="")
+            anime = replace(item.anime, cover_data="", summary="" if not include_covers else item.anime.summary)
             if kind is BackupKind.FOLLOWING:
                 followed = item
                 assert isinstance(followed, FollowedAnime)
+                watch = followed.browser_watch
                 records.append(
                     {
                         "anime": _anime_dict(anime),
                         "follow": _follow_dict(followed.follow),
+                        "airingInfo": asdict(followed.airing_info) if followed.airing_info else None,
                         "schedules": [_schedule_dict(value) for value in followed.schedules],
                         "links": [_link_dict(value) for value in followed.links],
                         "coverFile": cover_file,
+                        **({"browserWatch": {"watchedEpisode": watch.watched_episode, "lastWatchedUrl": watch.url,
+                            "lastWatchedEpisode": watch.episode, "lastWatchedAt": watch.at,
+                            "lastPositionSeconds": watch.position_seconds, "lastWatchCompleted": watch.completed}}
+                           if watch and watch.url else {}),
                     }
                 )
+            elif kind is BackupKind.BACKLOG:
+                records.append({"anime": _anime_dict(anime), "backlog": {"watchedEpisode": item.watched_episode,
+                                "updatedAt": item.updated_at, "lastWatchedUrl": item.last_watched_url,
+                                "lastWatchedEpisode": item.last_watched_episode, "lastWatchedAt": item.last_watched_at,
+                                "lastPositionSeconds": item.last_position_seconds, "lastWatchCompleted": item.last_watch_completed},
+                                "links": [_link_dict(value) for value in item.links], "coverFile": cover_file})
             else:
                 archived = item
                 assert isinstance(archived, ArchivedAnime)
@@ -323,7 +363,7 @@ class BackupService:
                 raise BackupError("备份清单不是有效的 UTF-8 JSON") from error
             if manifest.get("schemaVersion") != 1:
                 raise BackupError(f"不支持的备份版本：{manifest.get('schemaVersion')}")
-            if manifest.get("kind") not in {"following", "archive"}:
+            if manifest.get("kind") not in {"following", "archive", "backlog"}:
                 raise BackupError("备份类型无效")
             if not isinstance(manifest.get("records"), list) or not isinstance(manifest.get("files"), dict):
                 raise BackupError("备份结构无效")
@@ -378,7 +418,20 @@ class BackupService:
                 if not isinstance(raw.get("follow"), dict) or not isinstance(raw.get("schedules"), list):
                     raise BackupError("追更备份结构无效")
                 record["follow"] = _follow_from(raw["follow"], anime.id)
+                if "browserWatch" in raw:
+                    record["browser_watch"] = _browser_watch_from(raw["browserWatch"], anime.id)
                 record["schedules"] = [_schedule_from(item, anime.id) for item in raw["schedules"]]
+                if raw.get("airingInfo"):
+                    try:
+                        record["airing_info"] = AiringInfo(**raw["airingInfo"])
+                    except (TypeError, ValueError) as error:
+                        raise BackupError("放送资料字段无效") from error
+            elif kind is BackupKind.BACKLOG:
+                data = raw.get("backlog")
+                if not isinstance(data, dict) or type(data.get("watchedEpisode")) is not int or not 0 <= data["watchedEpisode"] <= 100000:
+                    raise BackupError("补番进度无效")
+                record["browser_watch"] = _browser_watch_from(data, anime.id)
+                record["backlog"] = data
             else:
                 if not isinstance(raw.get("archive"), dict):
                     raise BackupError("仓库备份结构无效")
@@ -400,6 +453,8 @@ class BackupService:
             anime = replace(
                 preferred,
                 id=target_id,
+                summary=preferred.summary or (current.summary if current else incoming.summary),
+                cover_url=preferred.cover_url or (current.cover_url if current else incoming.cover_url),
                 cover_data=incoming.cover_data or (current.cover_data if current else ""),
             )
             self.repository.upsert_anime(anime)
@@ -414,6 +469,14 @@ class BackupService:
                         target_id,
                         [replace(item, anime_id=target_id) for item in record["schedules"]],
                     )
+                    if record.get("airing_info"):
+                        self.repository.save_airing_info(target_id, record["airing_info"])
+            elif kind is BackupKind.BACKLOG:
+                existing = next((item for item in self.repository.get_backlog() if item.anime.id == target_id), None)
+                if not any(item.anime.id == target_id for item in self.repository.get_archive()):
+                    if existing is None or str(record["backlog"].get("updatedAt", "")) >= existing.updated_at:
+                        self.repository.add_backlog(target_id)
+                        self.repository.update_backlog(target_id, record["backlog"]["watchedEpisode"])
             else:
                 incoming_archive: ArchiveRecord = replace(
                     record["archive"], anime_id=target_id, source="imported"
@@ -421,13 +484,17 @@ class BackupService:
                 existing = next((item for item in self.repository.get_archive() if item.anime.id == target_id), None)
                 if existing is None or incoming_archive.updated_at >= existing.archive.updated_at:
                     self.repository.archive_anime(incoming_archive)
+                    self.repository.update_archive_rating(target_id, incoming_archive.rating)
+            if watch := record.get("browser_watch"):
+                self.repository.restore_browser_watch(target_id, watch)
             self._merge_links(target_id, record["links"])
         return imported, merged
 
     def _merge_links(self, anime_id: str, incoming: list[PlaybackLink]) -> None:
         followed = next((item for item in self.repository.get_following() if item.anime.id == anime_id), None)
         archived = next((item for item in self.repository.get_archive() if item.anime.id == anime_id), None)
-        existing = followed.links if followed else archived.links if archived else []
+        backlog = next((item for item in self.repository.get_backlog() if item.anime.id == anime_id), None)
+        existing = followed.links if followed else archived.links if archived else backlog.links if backlog else []
         by_url = {item.url.casefold(): item for item in existing}
         for link in incoming:
             same = by_url.get(link.url.casefold())

@@ -8,12 +8,14 @@ from PySide6.QtCore import (
     QPoint,
     QPropertyAnimation,
     QRect,
+    QRectF,
+    QSize,
     QSettings,
     QTimer,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -22,12 +24,69 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QStyledItemDelegate,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
-from anidesk.domain.models import ReminderItem
+from anidesk.domain.models import ReminderItem, Anime
+from anidesk.platform.windows import portable_settings
 from anidesk.services.timeutil import parse_iso
+from anidesk.services.appearance import Appearance
+from .theme import ThemeManager
+from .common import anime_pixmap
+from .week_board import active_colors, draw_cover
+
+
+class ReminderDelegate(QStyledItemDelegate):
+    def __init__(self, covers, parent):
+        super().__init__(parent)
+        self.covers = covers
+        self.pictures = {}
+
+    def sizeHint(self, option, index):
+        item = index.data(Qt.ItemDataRole.UserRole)
+        return QSize(300, 104 if isinstance(item, ReminderItem) else 40)
+
+    def paint(self, painter, option, index):
+        item = index.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(item, ReminderItem):
+            super().paint(painter, option, index)
+            return
+        c = active_colors()
+        painter.save()
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        rect = QRectF(option.rect).adjusted(2, 3, -2, -3)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.setPen(QPen(QColor(c["primary"] if selected else c["border"]), 1))
+        painter.setBrush(QColor(c["soft"] if selected else c["surface"]))
+        painter.drawRoundedRect(rect, 9, 9)
+        picture = self.pictures.get(item.cover)
+        if picture is None or picture.isNull():
+            anime = Anime(item.anime_id, None, None, item.title, "",
+                          cover_url=item.cover if item.cover.startswith("http") else "",
+                          cover_data="" if item.cover.startswith("http") else item.cover)
+            picture = anime_pixmap(anime, self.covers)
+            if len(self.pictures) > 100:
+                self.pictures.clear()
+            self.pictures[item.cover] = picture
+        draw_cover(painter, QRectF(rect.left() + 9, rect.top() + 8, 64, 80), picture)
+        x, width = rect.left() + 84, rect.width() - 94
+        font = QFont(option.font)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(c["text"]))
+        painter.drawText(QRectF(x, rect.top() + 10, width, 24), Qt.AlignmentFlag.AlignVCenter,
+                         painter.fontMetrics().elidedText(item.title, Qt.TextElideMode.ElideRight, int(width)))
+        font.setBold(False)
+        painter.setFont(font)
+        air = parse_iso(item.air_at).astimezone()
+        episode = "预计 · bangumi-data" if item.estimated else f"第 {item.episode} 集" if item.episode else "手动时间"
+        painter.drawText(QRectF(x, rect.top() + 39, width, 23), f"{air:%H:%M} · {episode}")
+        painter.setPen(QColor(c["muted"]))
+        painter.drawText(QRectF(x, rect.top() + 69, width, 23), "计划时间已到" if item.already_aired else "预计更新")
+        painter.restore()
 
 
 class DragHandle(QLabel):
@@ -76,10 +135,11 @@ class ReminderOverlay(QWidget):
     snooze_requested = Signal(object)
     dismissed = Signal(object)
 
-    def __init__(self, settings: QSettings | None = None) -> None:
+    def __init__(self, settings: QSettings | None = None, theme: ThemeManager | None = None, covers=None) -> None:
         super().__init__()
         self.setWindowTitle("AniDesk 近两日追更")
-        self.setFixedSize(400, 260)
+        self.setFixedSize(380, 590)
+        self.setObjectName("reminderOverlay")
         self.setWindowFlags(
             Qt.WindowType.Tool
             | Qt.WindowType.FramelessWindowHint
@@ -88,17 +148,9 @@ class ReminderOverlay(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setStyleSheet(
-            "QWidget#card{background:#fff;border:1px solid #d45532;border-radius:10px}"
-            "QLabel{background:transparent}"
-            "QLabel#dragHandle{font-size:17px;font-weight:700;color:#b94729;padding:2px}"
-            "QLabel#dragHandle:hover{background:#fff0ea;border-radius:4px}"
-            "QListWidget{background:#fff;border:1px solid #e1e5e7;border-radius:5px;padding:2px}"
-            "QListWidget::item{padding:5px} QListWidget::item:selected{background:#f3d8ce;color:#7d2d18}"
-        )
         self.items: list[ReminderItem] = []
         self.current: ReminderItem | None = None
-        self._settings = settings or QSettings()
+        self._settings = settings if settings is not None else portable_settings()
         self._screen_name = str(self._settings.value("overlay/screen", "") or "")
         stored_side = str(self._settings.value("overlay/side", "right") or "right")
         self._dock_side = stored_side if stored_side in {"left", "right"} else "right"
@@ -126,50 +178,78 @@ class ReminderOverlay(QWidget):
 
         card = QWidget()
         card.setObjectName("card")
-        self.drag_handle = DragHandle("近两日追更  ·  拖动调整位置")
+        self.drag_handle = DragHandle("近两日追更")
+        self.drag_handle.setToolTip("拖动标题可调整悬浮窗位置，靠近屏幕边缘后自动贴边。")
         self.drag_handle.setObjectName("dragHandle")
         self.drag_handle.drag_started.connect(self._start_drag)
         self.drag_handle.drag_moved.connect(self._drag_to)
         self.drag_handle.drag_finished.connect(self._finish_drag)
         self.count = QLabel("正在读取更新日程…")
-        self.count.setStyleSheet("color:#697981")
+        self.count.setObjectName("muted")
         self.update_list = QListWidget()
+        self.update_list.setObjectName("reminderList")
+        self.update_list.setItemDelegate(ReminderDelegate(covers, self.update_list))
+        self.update_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.update_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.update_list.currentRowChanged.connect(self._select)
         self.title = QLabel("暂无更新")
-        self.title.setStyleSheet("font-weight:700;color:#394850")
+        self.title.setObjectName("sectionTitle")
+        self.title.setWordWrap(True)
         self.detail = QLabel("昨天和今天的追更作品会显示在这里")
-        self.detail.setStyleSheet("color:#697981")
+        self.detail.setObjectName("muted")
+        self.detail.setWordWrap(True)
         self.links = QComboBox()
+        self.links.setMinimumContentsLength(8)
+        self.links.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.open_button = QPushButton("打开地址")
         self.open_button.setObjectName("primary")
         self.open_button.clicked.connect(self._open)
-        self.snooze_button = QPushButton("延后提醒")
+        self.snooze_button = QPushButton("延后10分钟")
         self.snooze_button.clicked.connect(self._snooze)
         hide = QPushButton("贴边隐藏")
         hide.clicked.connect(self._dismiss)
 
         actions = QHBoxLayout()
-        actions.addWidget(self.open_button)
         actions.addWidget(self.snooze_button)
         actions.addWidget(hide)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
         header = QHBoxLayout()
         header.addWidget(self.drag_handle, 1)
-        header.addWidget(self.count)
+        collapse = QPushButton("收起")
+        collapse.setFixedWidth(62)
+        collapse.setToolTip("贴边隐藏")
+        collapse.clicked.connect(self._dismiss)
+        header.addWidget(collapse)
         layout.addLayout(header)
+        layout.addWidget(self.count)
         layout.addWidget(self.update_list, 1)
         layout.addWidget(self.title)
         detail_row = QHBoxLayout()
-        detail_row.addWidget(self.detail, 1)
         detail_row.addWidget(self.links, 1)
+        detail_row.addWidget(self.open_button, 1)
         layout.addLayout(detail_row)
         layout.addLayout(actions)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(card)
         self._select(-1)
+        if theme:
+            theme.changed.connect(self._apply_appearance)
+            self._apply_appearance(theme.current)
+
+    def _apply_appearance(self, settings: Appearance) -> None:
+        self._animation.stop()
+        screen = self._pinned_screen()
+        height = min(590 + (settings.font_size - 14) * 20, screen.availableGeometry().height() if screen else 670)
+        self.setFixedSize(380 + (settings.font_size - 14) * 20, height)
+        self._place_trigger()
+        if not self._dragging:
+            target = self._hidden_position() if self._collapsed else self._expanded_position()
+            if target is not None:
+                self.move(target)
+            if self._collapsed:
+                self.hide()
 
     @property
     def collapsed(self) -> bool:
@@ -203,36 +283,42 @@ class ReminderOverlay(QWidget):
     def show_items(self, items: list[ReminderItem]) -> None:
         selected_id = self.current.schedule_id if self.current else None
         self.items = list(items)
+        offset = self.update_list.verticalScrollBar().value()
+        self.update_list.blockSignals(True)
         self.update_list.clear()
         today = datetime.now().astimezone().date()
-        yesterday_count = 0
-        today_count = 0
-        selected_row = 0
-        for row, item in enumerate(self.items):
-            local_air = parse_iso(item.air_at).astimezone()
-            if local_air.date() == today - timedelta(days=1):
-                day_label = "昨天"
-                yesterday_count += 1
-            elif local_air.date() == today:
-                day_label = "今天"
-                today_count += 1
-            else:
-                day_label = local_air.strftime("%m-%d")
-            episode = f"第 {item.episode} 集" if item.episode else "新一集"
-            self.update_list.addItem(
-                QListWidgetItem(f"{day_label} {local_air:%H:%M}  ·  {episode}  ·  {item.title}")
-            )
-            if item.schedule_id == selected_id:
-                selected_row = row
+        groups = {}
+        for item in self.items:
+            day = parse_iso(item.air_at).astimezone().date()
+            groups.setdefault(day, []).append(item)
+        selected_row = None
+        first_row = None
+        for day in sorted(groups, reverse=True):
+            daily = sorted(groups[day], key=lambda item: item.air_at)
+            title = "今天" if day == today else "昨天" if day == today - timedelta(days=1) else f"{day:%m-%d}"
+            heading = QListWidgetItem(f"{title} · {len(daily)} 部                  {day:%m月%d日}")
+            heading.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.update_list.addItem(heading)
+            for item in daily:
+                row = self.update_list.count()
+                first_row = row if first_row is None else first_row
+                cell = QListWidgetItem()
+                cell.setData(Qt.ItemDataRole.UserRole, item)
+                cell.setToolTip(f"{item.title} · {item.air_at}")
+                self.update_list.addItem(cell)
+                if item.schedule_id == selected_id:
+                    selected_row = row
         if self.items:
-            self.count.setText(f"昨天 {yesterday_count} · 今天 {today_count}")
-            self.update_list.setCurrentRow(selected_row)
+            self.count.setText(f"今天 {len(groups.get(today, []))} 部 · 昨天 {len(groups.get(today - timedelta(days=1), []))} 部")
+            self.update_list.setCurrentRow(selected_row if selected_row is not None else first_row)
         else:
             placeholder = QListWidgetItem("昨天和今天暂无已获取的更新日程")
             placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
             self.update_list.addItem(placeholder)
             self.count.setText("暂无更新")
-            self._select(-1)
+        self.update_list.blockSignals(False)
+        self._select(self.update_list.currentRow())
+        self.update_list.verticalScrollBar().setValue(offset)
         if self._enabled:
             self._place_trigger()
             if self._animation.state() != QAbstractAnimation.State.Running:
@@ -261,7 +347,11 @@ class ReminderOverlay(QWidget):
         self._expand()
 
     def _select(self, row: int) -> None:
-        self.current = self.items[row] if 0 <= row < len(self.items) else None
+        previous = self.current.anime_id if self.current else None
+        old_link = self.links.currentData()
+        cell = self.update_list.item(row)
+        item = cell.data(Qt.ItemDataRole.UserRole) if cell else None
+        self.current = item if isinstance(item, ReminderItem) else None
         self.links.clear()
         if self.current is None:
             self.title.setText("暂无更新")
@@ -273,14 +363,18 @@ class ReminderOverlay(QWidget):
         local_air = parse_iso(item.air_at).astimezone()
         today = datetime.now().astimezone().date()
         day_label = "昨天" if local_air.date() == today - timedelta(days=1) else "今天"
-        state = "已更新" if item.already_aired else "预计更新"
-        self.title.setText(item.title)
+        state = "计划时间已到" if item.already_aired else "预计更新"
+        if item.estimated:
+            state = "预计日程 · bangumi-data"
+        self.title.setText("当前选中：" + item.title)
         self.detail.setText(f"{day_label} {local_air:%H:%M} {state}")
         ordered = sorted(item.links, key=lambda link: (not link.is_default, link.sort_order))
         for link in ordered:
             self.links.addItem(f"{'★ ' if link.is_default else ''}{link.name}", link.url)
+        if previous == item.anime_id and self.links.findData(old_link) >= 0:
+            self.links.setCurrentIndex(self.links.findData(old_link))
         self.open_button.setEnabled(bool(ordered))
-        self.snooze_button.setEnabled(True)
+        self.snooze_button.setEnabled(not item.estimated)
 
     def _pinned_screen(self):
         screens = QApplication.screens()

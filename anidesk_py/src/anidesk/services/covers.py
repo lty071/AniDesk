@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from anidesk import __version__
 from anidesk.platform.paths import cover_cache_dir
 
 
@@ -17,7 +18,7 @@ class CoverCache:
         self._client = client or httpx.Client(
             timeout=httpx.Timeout(20.0, connect=8.0),
             follow_redirects=True,
-            headers={"User-Agent": "AniDesk/0.1.4 (desktop anime tracker)"},
+            headers={"User-Agent": f"AniDesk/{__version__} (desktop anime tracker)"},
         )
         self._locks_guard = threading.Lock()
         self._download_locks: dict[Path, threading.Lock] = {}

@@ -13,7 +13,7 @@ from anidesk.services.covers import CoverCache
 from anidesk.services.timeutil import parse_iso
 
 
-def anime_icon(anime: Anime, cache: CoverCache | None = None) -> QIcon:
+def anime_pixmap(anime: Anime, cache: CoverCache | None = None) -> QPixmap:
     pixmap = QPixmap()
     if anime.cover_data.startswith("data:") and "," in anime.cover_data:
         try:
@@ -26,6 +26,13 @@ def anime_icon(anime: Anime, cache: CoverCache | None = None) -> QIcon:
         path = cache.cached(anime.cover_url)
         if path:
             pixmap.load(str(path))
+    if not pixmap.isNull() and max(pixmap.width(), pixmap.height()) > 800:
+        pixmap = pixmap.scaled(800, 800, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    return pixmap
+
+
+def anime_icon(anime: Anime, cache: CoverCache | None = None) -> QIcon:
+    pixmap = anime_pixmap(anime, cache)
     if pixmap.isNull():
         placeholder = QPixmap(54, 72)
         placeholder.fill(Qt.GlobalColor.lightGray)

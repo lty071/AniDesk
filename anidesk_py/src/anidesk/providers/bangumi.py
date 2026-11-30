@@ -89,6 +89,12 @@ class BangumiCatalogProvider:
         except Exception as error:
             raise translate_http_error(error, "Bangumi") from error
 
+    def get_subject(self, subject_id: int) -> Anime:
+        response = checked_response(self._client.get(f"{self.base_url}/v0/subjects/{subject_id}"), "Bangumi")
+        raw = response.json()
+        start = self._parse_date(str(raw.get("date") or ""))
+        return self._map_subject(raw, start.year, season_for_month(start.month))
+
     @staticmethod
     def _parse_date(value: str) -> date:
         try:

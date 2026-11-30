@@ -27,6 +27,7 @@ class ScheduleSource(StrEnum):
 class BackupKind(StrEnum):
     FOLLOWING = "following"
     ARCHIVE = "archive"
+    BACKLOG = "backlog"
 
 
 @dataclass(slots=True)
@@ -86,6 +87,38 @@ class ArchiveRecord:
     note: str = ""
     source: str = "manual"
     updated_at: str = ""
+    rating: float | None = None
+
+
+@dataclass(slots=True)
+class AiringInfo:
+    status: str = "UNKNOWN"
+    total_episodes: int | None = None
+    end_date: str = ""
+    updated_at: str = ""
+
+
+@dataclass(slots=True)
+class BacklogAnime:
+    anime: Anime
+    watched_episode: int = 0
+    updated_at: str = ""
+    links: list[PlaybackLink] = field(default_factory=list)
+    last_watched_url: str = ""
+    last_watched_episode: int = 0
+    last_watched_at: str = ""
+    last_position_seconds: float = 0
+    last_watch_completed: bool = True
+
+
+@dataclass(slots=True)
+class BrowserWatch:
+    watched_episode: int = 0
+    url: str = ""
+    episode: int = 0
+    at: str = ""
+    position_seconds: float = 0
+    completed: bool = True
 
 
 @dataclass(slots=True)
@@ -96,6 +129,10 @@ class FollowedAnime:
     links: list[PlaybackLink] = field(default_factory=list)
     schedule_note: str = ""
     broadcast_weekday: int | None = None
+    airing_info: AiringInfo | None = None
+    projection_end: str = ""
+    projection_note: str = ""
+    browser_watch: BrowserWatch | None = None
 
 
 @dataclass(slots=True)
