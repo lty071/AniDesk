@@ -44,6 +44,21 @@ def test_archive_backup_round_trip(repository, anime, tmp_path: Path) -> None:
     assert repository.get_archive()[0].archive.note == "感想"
 
 
+def test_long_review_survives_restart_and_backup_without_truncation(repository, anime, tmp_path):
+    from anidesk.storage import SqliteRepository
+
+    note = ("第一段：海风、车站与告别。🌊\n\n第二段：保留分段、中文和表情。\n" * 2500) + "全文结束。"
+    repository.upsert_anime(anime)
+    repository.archive_anime(ArchiveRecord(anime.id, "2026-09-08", note, "manual", utc_now_iso()))
+    reopened = SqliteRepository(repository.database_path)
+    assert reopened.get_archive()[0].archive.note == note
+    service = BackupService(reopened, snapshots=tmp_path / "long-note-snapshots")
+    payload = service.create(BackupKind.ARCHIVE)
+    reopened.delete_archive(anime.id)
+    service.import_bytes(payload)
+    assert reopened.get_archive()[0].archive.note == note
+
+
 def test_manifest_checksum_matches_tauri_shape(repository, anime, tmp_path: Path) -> None:
     seed(repository, anime)
     payload = BackupService(repository, snapshots=tmp_path).create(BackupKind.FOLLOWING)

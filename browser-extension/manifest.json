@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "AniDesk 观看记录（试用）",
+  "version": "0.2.2",
+  "description": "从 AniDesk 打开 AGE 播放页后自动连接，并保存观看位置和已看集数。",
+  "permissions": ["storage", "activeTab", "scripting", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [{"matches": ["http://127.0.0.1/*"], "js": ["launch.js"], "run_at": "document_idle"}],
+  "action": {"default_title": "AniDesk 观看记录", "default_popup": "popup.html"}
+}

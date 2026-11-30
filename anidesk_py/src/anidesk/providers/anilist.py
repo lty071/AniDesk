@@ -7,7 +7,7 @@ import httpx
 import threading
 import time
 
-from anidesk.domain.models import Anime, AniListCandidate, EpisodeSchedule, ScheduleSource, Season
+from anidesk.domain.models import Anime, AniListCandidate, EpisodeSchedule, ScheduleSource, Season, AiringInfo
 from anidesk.services.season import iso_date
 from anidesk.services.timeutil import utc_now_iso
 from .http import ProviderError, checked_response, translate_http_error
@@ -88,7 +88,19 @@ class AniListScheduleProvider:
         media = ((data.get("Page") or {}).get("media") or [])
         return [self._map_candidate(item) for item in media]
 
-    def get_schedule(self, anime_id: str, anilist_id: int) -> list[EpisodeSchedule]:
+    def get_airing_info(self, anilist_id: int) -> AiringInfo:
+        data = self._graphql("""query AiringInfo($id: Int!) {
+            Media(id: $id, type: ANIME) { status episodes endDate { year month day } }
+        }""", {"id": anilist_id})
+        media = data.get("Media")
+        if not isinstance(media, dict):
+            raise ProviderError("AniList 未返回作品放送信息")
+        end = media.get("endDate") or {}
+        total = media.get("episodes")
+        return AiringInfo(str(media.get("status") or "UNKNOWN"), int(total) if total else None,
+                         iso_date(end.get("year"), end.get("month"), end.get("day")), utc_now_iso())
+
+    def get_schedule(self, anime_id: str, anilist_id: int, since: datetime | None = None) -> list[EpisodeSchedule]:
         query = """
         query Schedule($id: Int!, $since: Int!, $page: Int!) {
           Page(page: $page, perPage: 50) {
@@ -102,13 +114,15 @@ class AniListScheduleProvider:
         # Query near the current date instead of the first page of a series'
         # entire history. Three days includes yesterday in every local timezone
         # and across DST changes, retaining the floating window's daily updates.
-        since = int((datetime.now(UTC) - timedelta(days=3)).timestamp()) - 1
+        since = int((since or datetime.now(UTC) - timedelta(days=3)).timestamp()) - 1
         nodes: dict[int, dict[str, Any]] = {}
         page = 1
         while True:
             data = self._graphql(query, {"id": anilist_id, "since": since, "page": page})
-            result = data.get("Page") or {}
-            batch = result.get("airingSchedules") or []
+            result = data.get("Page")
+            if not isinstance(result, dict) or not isinstance(result.get("airingSchedules"), list):
+                raise ProviderError("AniList 日程响应不完整，已保留本地缓存")
+            batch = result["airingSchedules"]
             for node in batch:
                 nodes[int(node["episode"])] = node
             if not batch or not (result.get("pageInfo") or {}).get("hasNextPage"):

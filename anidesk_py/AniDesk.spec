@@ -29,10 +29,10 @@ vc_runtime_binaries = [
 
 datas = [
     (str(source / "anidesk" / "resources" / "style.qss"), "anidesk/resources"),
-    (str(source / "anidesk" / "storage" / "migrations" / "001_initial.sql"), "anidesk/storage/migrations"),
     (str(icon), "anidesk/resources"),
     (str(source / "anidesk" / "resources" / "sidebar"), "anidesk/resources/sidebar"),
 ]
+datas.extend((str(path), "anidesk/storage/migrations") for path in (source / "anidesk/storage/migrations").glob("*.sql"))
 datas.extend((str(path), "anidesk/resources") for path in (source / "anidesk/resources").glob("chevron-*.png"))
 
 a = Analysis(

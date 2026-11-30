@@ -3,12 +3,12 @@ from __future__ import annotations
 import base64
 import mimetypes
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QApplication
 
 from anidesk.domain.models import (
     Anime,
@@ -17,16 +17,19 @@ from anidesk.domain.models import (
     AppSettings,
     ArchiveRecord,
     BackupKind,
+    FollowedAnime,
     PlaybackLink,
     Season,
 )
 from anidesk.platform.tasks import TaskRunner
+from anidesk.platform.paths import app_data_dir
 from anidesk.platform.windows import autostart_enabled, open_external, set_autostart
 from anidesk.providers import AniListScheduleProvider, BangumiCatalogProvider
 from anidesk.services.backup import BackupService
 from anidesk.services.covers import CoverCache
 from anidesk.services.matching import best_match, score_candidate
 from anidesk.services.reminder import ReminderService
+from anidesk.services.fallback import FallbackSchedules
 from anidesk.services.season import current_season
 from anidesk.services.timeutil import utc_now_iso
 from anidesk.services.urls import valid_playback_url
@@ -35,6 +38,7 @@ from .main_window import MainWindow
 
 
 class AppController(QObject):
+    browser_completed = Signal(str)
     reminders_ready = Signal(object)
     floating_window_visibility_changed = Signal(bool)
     notification_requested = Signal(str, str)
@@ -58,6 +62,14 @@ class AppController(QObject):
         self.settings = AppSettings()
         self.reminders = ReminderService(repository, lambda: self.settings)
         self.search_results: dict[str, Anime] = {}
+        self._initialized = False
+        self.fallback = FallbackSchedules(getattr(repository, "database_path", app_data_dir(False) / "anidesk.db").parent / "schedule-cache")
+        self.reminders.decorate = self.fallback.decorate
+        self._syncing = set()
+        self._sync_all_active = False
+        self._sync_notes = {}
+        self.browser_bridge = None
+        self.browser_completed.connect(self._browser_recorded)
         self._connect_pages()
 
     def _connect_pages(self) -> None:
@@ -66,6 +78,7 @@ class AppController(QObject):
         season.follow_requested.connect(self.follow)
         following = self.window.following_page
         following.sync_requested.connect(self.sync_one)
+        following.sync_all_requested.connect(lambda: self.sync_all(force=True))
         following.candidate_requested.connect(self.choose_candidate)
         following.link_requested.connect(self.save_link)
         following.link_default_requested.connect(self.set_default_link)
@@ -74,19 +87,30 @@ class AppController(QObject):
         following.follow_changed.connect(self.update_follow)
         following.archive_requested.connect(self.archive_following)
         following.unfollow_requested.connect(self.unfollow)
-        following.open_requested.connect(self.open_url)
+        following.open_requested.connect(self.open_following_url)
+        following.open_direct_requested.connect(self.open_url)
         archive = self.window.archive_page
         archive.search_requested.connect(self.search_archive)
         archive.search_add_requested.connect(self.add_search_result)
         archive.manual_add_requested.connect(self.add_manual)
         archive.edit_requested.connect(self.edit_archive)
+        archive.rating_requested.connect(self.save_rating)
+        backlog = self.window.backlog_page
+        backlog.browser_requested.connect(self.connect_browser)
+        backlog.search_requested.connect(self.search_backlog)
+        backlog.add_requested.connect(self.add_backlog)
+        backlog.manual_requested.connect(self.add_manual_backlog)
+        backlog.progress_requested.connect(lambda anime_id, episode: self._backlog_work(lambda: self.repository.update_backlog(anime_id, episode)))
+        backlog.archive_requested.connect(lambda anime_id, finished: self._backlog_work(lambda: self.repository.archive_backlog(anime_id, finished)))
+        backlog.remove_requested.connect(lambda anime_id: self._backlog_work(lambda: self.repository.delete_backlog(anime_id)))
         archive.restore_requested.connect(self.restore_archive)
         archive.delete_requested.connect(self.delete_archive)
-        archive.open_requested.connect(self.open_url)
-        archive.link_requested.connect(self.save_link)
-        archive.link_default_requested.connect(self.set_default_link)
-        archive.link_delete_requested.connect(self.delete_link)
-        archive.link_move_requested.connect(self.move_link)
+        backlog.open_requested.connect(self.open_backlog_url)
+        backlog.open_direct_requested.connect(self.open_url)
+        backlog.link_requested.connect(self.save_link)
+        backlog.link_default_requested.connect(self.set_default_link)
+        backlog.link_delete_requested.connect(self.delete_link)
+        backlog.link_move_requested.connect(self.move_link)
         settings = self.window.settings_page
         settings.save_requested.connect(self.save_settings)
         settings.export_requested.connect(self.export_backup)
@@ -111,13 +135,21 @@ class AppController(QObject):
 
     def _started(self, result) -> None:
         self.settings, catalog, following, archive = result
+        self._initialized = True
         self.window.season_page.set_items(catalog)
-        self.window.following_page.set_items(following)
+        self._set_following_items(following)
         self.window.archive_page.set_items(archive)
         self.window.settings_page.set_values(self.settings, autostart_enabled())
         self.refresh_interval_changed.emit(self.settings.refresh_hours)
         self.floating_window_visibility_changed.emit(self.settings.floating_window_enabled)
         self._ready("本地数据已载入")
+        self._reload_backlog()
+        config = self.repository.database_path.parent / 'browser-bridge.json'
+        if config.exists():
+            try:
+                self._start_browser_bridge()
+            except Exception as error:
+                self.window.statusBar().showMessage(f"浏览器连接未启动：{error}")
         if not self.settings.autostart_prompted:
             enabled = QMessageBox.question(
                 self.window,
@@ -130,8 +162,64 @@ class AppController(QObject):
             self.window.settings_page.set_values(self.settings, enabled)
         self.refresh_season(self.window.season_page.year.value(), self.window.season_page.selected_season())
         self.sync_all()
+        self._restore_public_details()
+
+    def _browser_recorded(self, anime_id):
+        if anime_id in self.window.backlog_page.items:
+            self._reload_backlog()
+        if anime_id in self.window.following_page.items:
+            self.runner.submit(lambda: self.repository.get_browser_watch(anime_id),
+                on_result=lambda watch: self.window.following_page.refresh_browser_watch(anime_id, watch), on_error=self._error)
+        self._ready("浏览器观看记录已保存")
+
+    def _start_browser_bridge(self):
+        from anidesk.services.browser_bridge import BrowserBridge
+        if self.browser_bridge is None:
+            self.browser_bridge = BrowserBridge(self.repository, self.repository.database_path.parent,
+                                                 self.browser_completed.emit)
+        self.browser_bridge.start()
+
+    def close_browser_bridge(self):
+        if self.browser_bridge:
+            self.browser_bridge.close()
+
+    def connect_browser(self):
+        if not self._initialized:
+            self._error(ValueError("本地数据正在载入，请稍后重试"))
+            return
+        try:
+            self._start_browser_bridge()
+        except Exception as error:
+            self._error(ValueError(f"浏览器连接服务无法启动：{error}"))
+            return
+        dialog = QDialog(self.window)
+        dialog.setWindowTitle("连接浏览器 · 试用版")
+        dialog.resize(560, 230)
+        layout = QVBoxLayout(dialog)
+        description = QLabel("在 Chrome / Edge 加载 AniDesk 扩展，将下面的连接码粘贴到扩展中。\n"
+            "进入 AGE 播放页后，选择对应的补番作品并绑定。\n"
+            "正常播放结束后记录集数和上次观看地址，原来的看番地址保留。\n"
+            "连接码仅供本机扩展使用；AniDesk 运行时才能立即同步。")
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        token = QLineEdit(self.browser_bridge.token)
+        token.setReadOnly(True)
+        layout.addWidget(token)
+        copy = QPushButton("复制连接码")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(token.text()))
+        layout.addWidget(copy)
+        close = QPushButton("完成")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
+
+    def refresh_fallback(self, force=False) -> None:
+        self.runner.submit(lambda: self.fallback.refresh(force, items=self.repository.get_following()),
+                           on_result=lambda _: self._reload_collections(), on_error=self._error)
 
     def refresh_season(self, year: int, season: Season) -> None:
+        self._season_request = getattr(self, "_season_request", 0) + 1
+        request = self._season_request
         self._busy("正在刷新 Bangumi 季度目录…")
 
         def work():
@@ -146,12 +234,15 @@ class AppController(QObject):
                 raise error
 
         def done(result):
+            if request != self._season_request or (year, season) != (self.window.season_page.year.value(), self.window.season_page.selected_season()):
+                return
             items, notice = result
             self.window.season_page.set_items(items)
             self._ready(notice or f"已载入 {len(items)} 部作品")
             self._cache_covers(items, self.window.season_page.refresh_covers)
 
-        self.runner.submit(work, on_result=done, on_error=self._error)
+        self.runner.submit(work, on_result=done,
+                           on_error=lambda error: self._error(error) if request == self._season_request else None)
 
     def _cache_covers(self, items: list[Anime], callback=None) -> None:
         pending_by_url: dict[str, list[str]] = {}
@@ -198,19 +289,13 @@ class AppController(QObject):
         def work():
             self.repository.upsert_anime(anime)
             self.repository.follow_anime(anime.id)
-            try:
-                self.covers.get(anime.cover_url)
-            except Exception:
-                pass
-            candidates = self._sync_one_auto(anime.id)
-            return self.repository.get_following(), candidates
+            return self.repository.get_following()
 
         def done(result):
-            following, candidates = result
-            self.window.following_page.set_items(following)
+            self._set_following_items(result)
             self._ready(f"已追更《{anime.title_cn}》")
-            if candidates:
-                self._candidate_dialog(anime.id, candidates)
+            self.sync_one(anime.id, background=True)
+            self.refresh_fallback()
 
         self.runner.submit(work, on_result=done, on_error=self._error)
 
@@ -224,43 +309,85 @@ class AppController(QObject):
             candidates = self.schedule.find_candidates(anime)
             match = best_match(anime, candidates)
             if not match.accepted or not match.candidate:
+                self._sync_notes[anime_id] = "需要手动选择 AniList 候选" if candidates else "AniList 未找到匹配作品"
                 return candidates
             anilist_id = match.candidate.id
             self.repository.upsert_anime(replace(anime, anilist_id=anilist_id, updated_at=utc_now_iso()))
-        schedules = self.schedule.get_schedule(anime_id, anilist_id)
-        self.repository.replace_schedules(anime_id, schedules)
+        self._fetch_schedules(anime, anilist_id)
+        schedules = next((item.schedules for item in self.repository.get_following() if item.anime.id == anime_id), [])
+        self._sync_notes[anime_id] = "逐集日程 · AniList · 更新于 " + datetime.now().strftime("%m-%d %H:%M") if schedules else "AniList 暂无逐集日程，保留原缓存"
         return []
 
-    def sync_one(self, anime_id: str) -> None:
-        self._busy("正在同步 AniList 日程…")
+    def _fetch_schedules(self, anime, anilist_id):
+        existing = next((item for item in self.repository.get_following() if item.anime.id == anime.id), None)
+        since = None
+        if existing is None or existing.airing_info is None or anime.anilist_id != anilist_id:
+            try:
+                since = datetime.fromisoformat(anime.start_date).replace(tzinfo=UTC)
+            except ValueError:
+                since = datetime(1970, 1, 1, tzinfo=UTC)
+        info = self.schedule.get_airing_info(anilist_id)
+        schedules = self.schedule.get_schedule(anime.id, anilist_id, since=since)
+        if info.status in {"FINISHED", "CANCELLED"}:
+            from anidesk.services.timeutil import parse_iso
+            schedules = [s for s in schedules if parse_iso(s.air_at) <= datetime.now(UTC)]
+        self.repository.merge_schedules(anime.id, schedules)
+        self.repository.save_airing_info(anime.id, info)
+
+    def sync_one(self, anime_id: str, background=False) -> None:
+        if anime_id in self._syncing:
+            return
+        self._syncing.add(anime_id)
+        if not background:
+            self._busy("正在同步日程…")
+            self.refresh_fallback(force=True)
 
         def done(candidates):
             self._reload_collections()
             self._ready("日程同步完成" if not candidates else "需要手动选择 AniList 候选")
-            if candidates:
+            if candidates and not background and anime_id in self.window.following_page.items:
                 self._candidate_dialog(anime_id, candidates)
 
-        self.runner.submit(lambda: self._sync_one_auto(anime_id), on_result=done, on_error=self._error)
+        def failed(error):
+            self._sync_notes[anime_id] = f"AniList 同步失败：{error}"
+            self._reload_collections()
+            self._ready(f"追更记录已保留；日程同步失败：{error}。使用缓存或备用日程。")
 
-    def sync_all(self) -> None:
+        self.runner.submit(lambda: self._sync_one_auto(anime_id), on_result=done, on_error=failed,
+                           on_finished=lambda: self._syncing.discard(anime_id))
+
+    def sync_all(self, force=False) -> None:
+        if self._sync_all_active:
+            return
+        self._sync_all_active = True
+        self.refresh_fallback(force)
         def work():
             success = 0
+            failures = 0
             for item in self.repository.get_following():
+                if item.anime.id in self._syncing:
+                    continue
+                self._syncing.add(item.anime.id)
                 try:
                     candidates = self._sync_one_auto(item.anime.id)
                     if not candidates:
                         success += 1
-                except Exception:
+                except Exception as error:
+                    failures += 1
+                    self._sync_notes[item.anime.id] = f"AniList 同步失败：{error}"
                     continue
-            return success, self.repository.get_following()
+                finally:
+                    self._syncing.discard(item.anime.id)
+            return success, failures, self.repository.get_following()
 
         def done(result):
-            success, items = result
-            self.window.following_page.set_items(items)
-            self._ready(f"后台日程同步完成：{success} 部")
+            success, failures, items = result
+            self._set_following_items(items)
+            self._ready(f"日程查询完成：{success} 部；失败 {failures} 部（保留缓存及备用日程）")
             self.check_reminders()
 
-        self.runner.submit(work, on_result=done)
+        self.runner.submit(work, on_result=done, on_error=self._error,
+                           on_finished=lambda: setattr(self, "_sync_all_active", False))
 
     def choose_candidate(self, anime_id: str) -> None:
         owner = self.window.following_page.items.get(anime_id)
@@ -294,16 +421,17 @@ class AppController(QObject):
             anime = self.repository.get_anime(anime_id)
             if not anime:
                 raise KeyError(anime_id)
+            self._fetch_schedules(anime, candidate.id)
             self.repository.upsert_anime(replace(anime, anilist_id=candidate.id, updated_at=utc_now_iso()))
-            self.repository.replace_schedules(anime_id, self.schedule.get_schedule(anime_id, candidate.id))
+            self._sync_notes[anime_id] = "逐集日程 · AniList"
             return self.repository.get_following()
 
-        self.runner.submit(work, on_result=lambda items: self.window.following_page.set_items(items), on_error=self._error)
+        self.runner.submit(work, on_result=self._set_following_items, on_error=self._error)
 
     def update_follow(self, anime_id: str, changes: dict[str, object]) -> None:
         self.runner.submit(
             lambda: (self.repository.update_follow(anime_id, **changes), self.repository.get_following())[1],
-            on_result=lambda items: self.window.following_page.set_items(items),
+            on_result=self._set_following_items,
             on_error=self._error,
         )
 
@@ -313,7 +441,7 @@ class AppController(QObject):
             return
 
         def work():
-            owners = self.repository.get_following() + self.repository.get_archive()
+            owners = self.repository.get_following() + self.repository.get_backlog() + self.repository.get_archive()
             owner = next((item for item in owners if item.anime.id == anime_id), None)
             links = owner.links if owner else []
             existing = next((item for item in links if item.url.casefold() == url.casefold()), None)
@@ -332,8 +460,9 @@ class AppController(QObject):
 
         def done(result):
             following, archive = result
-            self.window.following_page.set_items(following)
+            self._set_following_items(following)
             self.window.archive_page.set_items(archive)
+            self._reload_backlog()
             self._ready("播放地址已保存")
 
         self.runner.submit(work, on_result=done, on_error=self._error)
@@ -356,7 +485,7 @@ class AppController(QObject):
 
     def move_link(self, link_id: str, direction: int) -> None:
         def work():
-            owners = self.repository.get_following() + self.repository.get_archive()
+            owners = self.repository.get_following() + self.repository.get_backlog() + self.repository.get_archive()
             owner = next((item for item in owners if any(link.id == link_id for link in item.links)), None)
             if owner is None:
                 raise KeyError("播放地址不存在")
@@ -391,7 +520,7 @@ class AppController(QObject):
     def unfollow(self, anime_id: str) -> None:
         self.runner.submit(
             lambda: (self.repository.unfollow_anime(anime_id), self.repository.get_following())[1],
-            on_result=lambda items: self.window.following_page.set_items(items),
+            on_result=self._set_following_items,
             on_error=self._error,
         )
 
@@ -405,7 +534,79 @@ class AppController(QObject):
             self.window.archive_page.set_search_results(items)
             self._ready(f"找到 {len(items)} 条结果")
 
-        self.runner.submit(lambda: self.catalog.search(query), on_result=done, on_error=self._error)
+        def failed(error):
+            self.window.archive_page.search_status.setText("搜索失败，可重试或手动添加作品。")
+            self._error(error)
+
+        self.runner.submit(lambda: self.catalog.search(query), on_result=done, on_error=failed)
+
+    def _reload_backlog(self):
+        self.runner.submit(self.repository.get_backlog, on_result=self.window.backlog_page.set_items, on_error=self._error)
+
+    def _backlog_work(self, operation):
+        def work():
+            operation()
+            return self.repository.get_backlog(), self.repository.get_following(), self.repository.get_archive()
+        def done(result):
+            backlog, following, archive = result
+            self.window.backlog_page.set_items(backlog)
+            self._collections_result((following, archive))
+            self._cache_covers([item.anime for item in backlog], self.window.backlog_page.refresh_covers)
+        def failed(error):
+            self.window.backlog_page.failed()
+            self._error(error)
+        self.runner.submit(work, on_result=done, on_error=failed)
+
+    def search_backlog(self, query):
+        self._backlog_search = getattr(self, "_backlog_search", 0) + 1
+        request = self._backlog_search
+        page = self.window.backlog_page
+        def done(items):
+            if request == self._backlog_search:
+                page.set_search_results(items)
+        def failed(error):
+            if request == self._backlog_search:
+                page.search_status.setText("搜索失败，可重试或手动添加。")
+                self._error(error)
+        self.runner.submit(lambda: self.catalog.search(query), on_result=done, on_error=failed)
+
+    def add_backlog(self, anime):
+        def operation():
+            self.repository.upsert_anime(anime)
+            self.repository.add_backlog(anime.id)
+        self._backlog_work(operation)
+
+    def add_manual_backlog(self, values):
+        def operation():
+            title = values.get("title_cn", "").strip()
+            if not title:
+                raise ValueError("请输入作品名称")
+            cover_data = ""
+            path = values.get("cover_path")
+            if path:
+                content = Path(path).read_bytes()
+                if len(content) > 15 * 1024 * 1024:
+                    raise ValueError("封面超过 15 MB")
+                mime = mimetypes.guess_type(path)[0] or "image/png"
+                cover_data = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
+            anime = Anime(str(uuid4()), None, None, title, values.get("title_native", ""), cover_data=cover_data, updated_at=utc_now_iso())
+            self.repository.upsert_anime(anime)
+            self.repository.add_backlog(anime.id)
+        self._backlog_work(operation)
+
+    def save_rating(self, anime_id, rating):
+        page = self.window.archive_page
+        def work():
+            self.repository.update_archive_rating(anime_id, rating)
+            return self.repository.get_archive()
+        def done(items):
+            page.set_items(items)
+            page.rating_result()
+            self._ready("评分已保存" if rating is not None else "评分已清空")
+        def failed(error):
+            page.rating_result()
+            self._error(error)
+        self.runner.submit(work, on_result=done, on_error=failed)
 
     def add_search_result(self, anime_id: str) -> None:
         anime = self.search_results.get(anime_id)
@@ -413,6 +614,8 @@ class AppController(QObject):
             return
 
         def work():
+            if any(item.anime.id == anime_id for item in self.repository.get_archive()):
+                return self.repository.get_archive()
             self.repository.upsert_anime(anime)
             self.repository.archive_anime(ArchiveRecord(anime.id, date.today().isoformat(), "", "searched", utc_now_iso()))
             try:
@@ -459,8 +662,26 @@ class AppController(QObject):
         self.runner.submit(work, on_result=lambda items: self.window.archive_page.set_items(items), on_error=self._error)
 
     def edit_archive(self, anime_id: str, finished_at: str, note: str) -> None:
-        item = self.window.archive_page.items.get(anime_id)
-        self._archive(anime_id, finished_at, note, item.archive.source if item else "manual")
+        page = self.window.archive_page
+
+        def work():
+            date.fromisoformat(finished_at)
+            item = next((item for item in self.repository.get_archive() if item.anime.id == anime_id), None)
+            if item is None:
+                raise ValueError("该作品已不在仓库中，感想尚未保存。请先恢复仓库记录。")
+            self.repository.archive_anime(ArchiveRecord(anime_id, finished_at, note, item.archive.source, utc_now_iso()))
+            return self.repository.get_archive()
+
+        def done(items):
+            page.set_items(items)
+            page.save_result(anime_id, finished_at, note, True)
+            self._ready("日期和完整感想已保存到本地")
+
+        def failed(error):
+            page.save_result(anime_id, finished_at, note, False)
+            self._error(error)
+
+        self.runner.submit(work, on_result=done, on_error=failed)
 
     def restore_archive(self, anime_id: str) -> None:
         def work():
@@ -522,13 +743,45 @@ class AppController(QObject):
 
         def done(value):
             result, following, archive = value
-            self.window.following_page.set_items(following)
+            self._set_following_items(following)
             self.window.archive_page.set_items(archive)
             self._ready(f"导入完成：新增 {result['imported']}，合并 {result['merged']}")
+            self._reload_backlog()
+            self._restore_public_details()
+            self.sync_all()
 
         self.runner.submit(work, on_result=done, on_error=self._error)
 
+    def _restore_public_details(self):
+        """Personal records are already committed; failed public lookups can retry on startup."""
+        def work():
+            owners = self.repository.get_following() + self.repository.get_backlog() + self.repository.get_archive()
+            unique = {item.anime.id: item.anime for item in owners}
+            restored = []
+            for anime in unique.values():
+                if anime.bgm_id and (not anime.summary or not anime.cover_url):
+                    try:
+                        remote = self.catalog.get_subject(anime.bgm_id)
+                        # Re-read after network IO so concurrent edits are preserved.
+                        current = self.repository.get_anime(anime.id)
+                        if current:
+                            self.repository.upsert_anime(replace(current, summary=current.summary or remote.summary,
+                                cover_url=current.cover_url or remote.cover_url))
+                    except Exception:
+                        continue
+                current = self.repository.get_anime(anime.id)
+                if current:
+                    restored.append(current)
+            return restored
+        def done(items):
+            self._reload_collections()
+            self._cache_covers(items, lambda _: self._reload_collections())
+        self.runner.submit(work, on_result=done, on_error=self._error)
+
     def check_reminders(self) -> None:
+        if not self._initialized:
+            return
+
         def done(result):
             reminders, updates = result
             for item in reminders:
@@ -546,12 +799,35 @@ class AppController(QObject):
 
     def open_reminder(self, item) -> None:
         if item.default_url:
-            self.open_url(item.default_url)
+            self.open_watch_url(item.anime_id, item.default_url)
 
     def open_url(self, url: str) -> None:
         try:
             if not open_external(url):
                 raise RuntimeError("系统未能打开该地址")
+        except Exception as error:
+            self._error(error)
+
+    def open_backlog_url(self, url: str) -> None:
+        self.open_watch_url(self.window.backlog_page.selected_id, url)
+
+    def open_following_url(self, url: str) -> None:
+        item = self.window.following_page._selected()
+        self.open_watch_url(item.anime.id if item else None, url)
+
+    def open_watch_url(self, anime_id, url: str) -> None:
+        from anidesk.services.browser_bridge import parse_episode_url
+        try:
+            parse_episode_url(url)
+        except (ValueError, TypeError):
+            self.open_url(url)
+            return
+        if not anime_id:
+            self.open_url(url)
+            return
+        try:
+            self._start_browser_bridge()
+            self.open_url(self.browser_bridge.launch_url(anime_id, url))
         except Exception as error:
             self._error(error)
 
@@ -562,10 +838,20 @@ class AppController(QObject):
             on_error=self._error,
         )
 
+    def _set_following_items(self, items: list[FollowedAnime]) -> None:
+        items = self.fallback.decorate(items)
+        items = [replace(item, schedule_note=" · ".join(filter(None, [item.schedule_note, self._sync_notes[item.anime.id]])))
+                 if item.anime.id in self._sync_notes else item for item in items]
+        self.window.following_page.set_items(items)
+        self.window.season_page.set_following(items)
+        if isinstance(self.covers, CoverCache):
+            self._cache_covers([item.anime for item in items], self.window.following_page.refresh_covers)
+
     def _collections_result(self, result) -> None:
         following, archive = result
-        self.window.following_page.set_items(following)
+        self._set_following_items(following)
         self.window.archive_page.set_items(archive)
+        self._reload_backlog()
         self._ready("本地数据已更新")
 
     def _busy(self, message: str) -> None:

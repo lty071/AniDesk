@@ -6,7 +6,7 @@ from logging.handlers import RotatingFileHandler
 
 from PySide6.QtCore import QCoreApplication, QTimer, Qt
 from PySide6.QtGui import QAction, QIcon
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QMessageBox
 
 from anidesk import __version__
 from anidesk.platform.paths import log_dir
@@ -36,28 +36,36 @@ def main() -> int:
         from anidesk.diagnostics import run_self_test
 
         return run_self_test()
-    _configure_logging()
     QCoreApplication.setOrganizationName("AniDesk")
     QCoreApplication.setOrganizationDomain("com.anidesk.desktop")
     QCoreApplication.setApplicationName("AniDesk")
     QCoreApplication.setApplicationVersion(__version__)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    instance = SingleInstance()
+    windows = []
+    try:
+        if not instance.acquire(lambda: windows[0].show_and_activate() if windows else None):
+            return 0
+    except RuntimeError as error:
+        QMessageBox.information(None, "AniDesk", str(error))
+        return 1
+    app.aboutToQuit.connect(instance.close)
+    _configure_logging()
     theme = ThemeManager(app)
     icon_path = resource_path("icon.ico")
     icon = QIcon(str(icon_path)) if icon_path.is_file() else QIcon()
     app.setWindowIcon(icon)
     covers = CoverCache()
     window = MainWindow(covers, theme)
+    windows.append(window)
     window.setWindowIcon(icon)
-    instance = SingleInstance()
-    if not instance.acquire(window.show_and_activate):
-        return 0
     repository = SqliteRepository()
     controller = AppController(window, repository, covers, app)
+    app.aboutToQuit.connect(controller.close_browser_bridge)
     overlay = ReminderOverlay(theme=theme, covers=covers)
     overlay.setWindowIcon(icon)
-    overlay.open_requested.connect(controller.open_url)
+    overlay.open_requested.connect(lambda url: controller.open_watch_url(overlay.current.anime_id if overlay.current else None, url))
     overlay.snooze_requested.connect(controller.snooze_reminder)
     controller.reminders_ready.connect(overlay.show_items)
     controller.floating_window_visibility_changed.connect(overlay.set_enabled)

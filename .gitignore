@@ -23,6 +23,7 @@ anidesk_py/.ruff_cache/
 anidesk_py/.mypy_cache/
 anidesk_py/dist/
 anidesk_py/build/
+anidesk_py/data/
 
 # Local scratch files
 tmp/
@@ -30,3 +31,13 @@ tmp/
 # Prepared GitHub upload and release artifacts
 github_upload/
 AniDesk-v*-win-x64.zip
+
+# Portable releases and personal watch records
+/data/
+/builds/
+*.exe
+*.db
+*.db-shm
+*.db-wal
+browser-bridge.json
+AniDesk-*-v*.zip

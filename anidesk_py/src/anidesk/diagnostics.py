@@ -42,7 +42,7 @@ def run_self_test() -> int:
             theme = ThemeManager(app, AppearanceStore(scratch))
             window = MainWindow(covers, theme)
             overlay = ReminderOverlay(QSettings(str(scratch / "settings.ini"), QSettings.Format.IniFormat), theme)
-            if window.stack.count() != 4:
+            if window.stack.count() != 5:
                 raise RuntimeError("Main window pages are incomplete")
             if window.season_page.table.columnCount() != 5:
                 raise RuntimeError("Season page weekday column is missing")
