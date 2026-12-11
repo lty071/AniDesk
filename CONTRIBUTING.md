@@ -1,6 +1,6 @@
 # 用 Git 维护 AniDesk
 
-桌面端、浏览器扩展、测试、文档和首页截图共用这个仓库。`main` 是日常开发的主分支，`v0.2.2` 等标签标出已发行的源码。分支会继续前进，已发布版本可以通过标签找回。
+桌面端、浏览器扩展、测试、文档和首页截图共用这个仓库。`main` 是日常开发的主分支。`v0.2.2` 等标签标出 Python 版发行，`c-v0.1.0` 等标签标出 `AniDesk-c/` 的发行。分支会继续前进，已发布版本可以通过标签找回。
 
 ## 日常修改
 
@@ -25,13 +25,17 @@
 
 3. 在 GitHub 上将任务分支向 `main` 发起 Pull Request，写明改了什么、怎样验证。检查差异后合并，再回本地执行 `git switch main` 和 `git pull --ff-only`。
 
-桌面端改动运行 `.\.venv\Scripts\python.exe -m pytest .\anidesk_py\tests`，扩展改动运行 `node --test browser-extension/tests/*.test.cjs`。更新 README 时，在 GitHub 的预览里检查图片和链接。公开截图使用示例记录。个人数据库、备份、配对信息、虚拟环境和本地构建目录留在工作机上。
+Python 桌面端改动运行 `.\.venv\Scripts\python.exe -m pytest .\anidesk_py\tests`，配套扩展改动运行 `node --test browser-extension/tests/*.test.cjs`。C 版从 `AniDesk-c/` 运行 `.\build.ps1 -TestBrowser` 和 `node --test .\tests\player_watch.test.cjs`。更新 README 时，在 GitHub 的预览里检查图片和链接。公开截图使用示例记录。个人数据库、备份、配对信息、虚拟环境和本地构建目录留在工作机上。
 
-## 发布可下载的版本
+## 发布 Python 版
 
 1. 确定版本号，在桌面端的 `anidesk_py/pyproject.toml`、`anidesk_py/src/anidesk/__init__.py` 和配套扩展的 `browser-extension/manifest.json` 中核对版本。同步更新下载链接及使用说明。
 2. 把发行改动合入 `main`，同步到本地并确认工作区干净。从这个提交构建 EXE，运行桌面和扩展测试，在单独目录运行 EXE 的 `--self-test`。扩展 ZIP 根目录放置 `manifest.json` 及运行文件。
 3. 为通过验证的提交创建带说明的版本标签。例如把 `vX.Y.Z` 换成新版本后执行 `git tag -a vX.Y.Z -m "AniDesk vX.Y.Z"`，再执行 `git push origin vX.Y.Z`。
 4. 在 GitHub Releases 选择该标签，上传 EXE、扩展 ZIP 和 SHA-256 校验文件，写明安装与升级方法。发布后从公开链接下载附件并核对哈希。
 
-单独更新说明或截图时，合并文档提交即可。后续修复已发布的软件时，使用新的版本号与标签。开发环境和打包命令见 [桌面端开发文档](anidesk_py/README.md)。
+## 发布 C 版
+
+从待发布提交的 `AniDesk-c/` 目录构建并通过 C 版测试。在干净目录运行 EXE 的 `--prepare-data` 和 `--preview`，验证数据初始化与界面渲染。为已验证的提交创建对应的 `c-vX.Y.Z` 标签。发布时附上 C 版 EXE、配套扩展 ZIP、SHA-256 校验文件和依赖许可资料。试用版本在 GitHub Releases 标记为 Pre-release。[C 版构建与使用说明](AniDesk-c/README.md)
+
+单独更新说明或截图时，合并文档提交即可。后续修复已发布的软件时，使用新的版本号与标签。Python 版开发环境和打包命令见 [桌面端开发文档](anidesk_py/README.md)。

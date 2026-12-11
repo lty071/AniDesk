@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>AniDesk C 版 观看记录</title>
+<link rel="stylesheet" href="popup.css"></head><body>
+<header><strong>AniDesk C 版</strong><span>浏览器观看记录 · 试用</span></header>
+<p id="page">正在读取当前页面…</p>
+<section><label for="token">① 连接本机 AniDesk C 版</label>
+<p id="connection">正在检查连接…</p>
+<p class="hint">从软件的追更或补番列表打开地址，可自动连接作品。</p>
+<details id="connectionDetails"><summary>手动配对 / 更换连接</summary>
+<div class="row"><input id="token" type="password" placeholder="粘贴连接码" autocomplete="off"><button id="connect">连接</button></div>
+<p class="hint">从软件“连接浏览器”复制连接码。更换连接码会清空原作品绑定和待同步记录。</p></details></section>
+<section><label for="anime">② 绑定当前播放页的作品</label>
+<div class="row"><select id="anime"><option value="">连接后载入作品列表</option></select><button id="reload">刷新</button></div>
+<div class="row"><button id="bind" class="primary">绑定此作品</button><button id="unbind">解除绑定</button></div>
+<p class="hint">绑定一次后，同一作品切换集数仍然有效。不会按名称自动猜测。</p></section>
+<section><label>③ 观看并自动记录</label>
+<button id="enable" class="primary">开启自动检测</button>
+<p class="hint">跨域播放器需要网页访问权限。仅在已绑定的 AGE 标签页内检测视频，不上传浏览历史。开启或绑定后请刷新播放页。</p>
+<p id="detection">尚未检测</p>
+<p class="hint">正常播放覆盖至少 80% 且视频结束时记录；提前跳过片尾或未检测到视频时，可点击下面的备用按钮。</p>
+<button id="manual">标记当前集已看</button></section>
+<section><div class="row"><button id="retry">立即同步</button><button id="discard" hidden>清除失效记录</button></div>
+<p id="pending"></p><p id="history" class="hint"></p></section>
+<p id="status" role="status" aria-live="polite"></p>
+<footer>原看番入口不替换 · 播放中约每 15 秒保存位置<br>关页不等于看完，不会自动归档</footer>
+<script src="popup.js"></script></body></html>
