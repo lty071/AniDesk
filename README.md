@@ -2,7 +2,9 @@
 
 今晚哪部更新？上次关掉播放页时看到哪儿了？AniDesk 把新番的放送日历、旧番的观看进度和看完后的感想放在一个 Windows 桌面应用里。下载一个 EXE 就能用，记录保存在程序旁边的 `data/` 文件夹。
 
-**[下载 Windows 便携版](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-v0.2.2.exe)** · [下载 Chrome / Edge 扩展](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-browser-extension-v0.2.2.zip) · [所有版本](https://github.com/lty071/AniDesk/releases)
+**[下载 Python 版 Windows 便携版](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-v0.2.2.exe)** · [下载 Python 版 Chrome / Edge 扩展](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-browser-extension-v0.2.2.zip) · [所有版本](https://github.com/lty071/AniDesk/releases)
+
+**C 原生版预览**　支持在桌面内选集、全屏播放和继续上次观看，也可用配套扩展在 Chrome 或 Edge 里记录进度。C 版使用独立的 `data-c/` 文件夹。[C 版功能截图与使用说明](AniDesk-c/README.md) · [下载 C 版](https://github.com/lty071/AniDesk/releases/tag/c-v0.1.0)
 
 ## 追新番，看这一周的放送表
 
@@ -40,6 +42,6 @@
 
 ## 源码与开发
 
-桌面端位于 `anidesk_py/`，使用 Python 3.13、PySide6 和 SQLite。番剧资料来自 Bangumi，逐集日程来自 AniList。浏览器扩展位于 `browser-extension/`，采用 Manifest V3。`src/` 和 `src-tauri/` 保留早期 Tauri 实现。
+Python 桌面端位于 `anidesk_py/`，采用 Python 3.13、PySide6 和 SQLite，配套扩展位于根目录的 `browser-extension/`。C 桌面端和它的配套扩展位于 `AniDesk-c/`，采用 Win32、Direct2D、SQLite 和 WebView2。两版均使用 Bangumi 番剧资料与 AniList 日程。`src/` 和 `src-tauri/` 保留早期 Tauri 实现。
 
 [源码运行、测试与 Windows 打包](anidesk_py/README.md) · [Git 协作与版本发布](CONTRIBUTING.md)
