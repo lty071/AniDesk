@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "AniDesk C 版观看记录",
+  "version": "0.2.2",
+  "description": "通过 AniDesk C 版记录 AGE 播放位置和集数。",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "launch.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "AniDesk C 版观看记录",
+    "default_popup": "popup.html"
+  }
+}
