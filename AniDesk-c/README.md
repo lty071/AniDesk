@@ -2,13 +2,22 @@
 
 AniDesk C 版是 Windows x64 桌面程序，用 Win32 和 Direct2D 提供季度目录、每周放送、补番进度、已看仓库和桌面悬浮窗。保存的 AGE 分集地址可在内置播放器里打开，也可以交给 Chrome / Edge 的 C 版扩展记录。
 
-**[下载 Windows x64 便携 EXE](https://github.com/lty071/AniDesk/releases/download/c-v0.1.0/AniDesk-C-v0.1.0.exe)** · [下载配套浏览器扩展](https://github.com/lty071/AniDesk/releases/download/c-v0.1.0/AniDesk-C-browser-extension-v0.1.0.zip) · [发行说明与文件校验值](https://github.com/lty071/AniDesk/releases/tag/c-v0.1.0)
+**[下载 Windows x64 安装版 v0.1.1](https://github.com/lty071/AniDesk/releases/download/c-v0.1.1/AniDesk-Setup-x64.exe)** · [发行说明与文件校验值](https://github.com/lty071/AniDesk/releases/tag/c-v0.1.1) · [便携版 v0.1.0 和扩展](https://github.com/lty071/AniDesk/releases/tag/c-v0.1.0)
+
+## 安装和迁移记录
+
+1. 双击 `AniDesk-Setup-x64.exe`，为当前 Windows 用户安装。默认安装在 `%LocalAppData%\Programs\AniDesk`。桌面快捷方式和登录时启动均可在向导中选择。安装包未签名。缺少 WebView2 时，安装器会尝试联网安装。
+2. 默认勾选「数据目录跟随安装位置」。例如选择 `E:\AniDesk`，程序会放在 `E:\AniDesk\App\AniDesk.exe`，记录保存在 `E:\AniDesk\Data`。取消勾选可单独选择数据目录。
+3. **从 C 便携版迁移**时，先按 `Ctrl+Q` 退出便携版。首次安装时勾选「复制便携版数据」，选择原来的 `data-c`。安装器复制数据库和已有的 `settings.ini`，原文件保留。两版之后各自保存。历史备份、图片缓存、网页登录和扩展配对仍在原目录。
+4. **升级已有安装版**时，先从托盘退出旧版。向导会识别原来的数据目录，可选择「沿用原目录」或将记录复制到新位置。卸载会保留个人数据和主程序旁的 `data-location.txt`。
+
+安装后，打开「设置 → 数据保存位置」可以查看当前目录。点「迁移数据」并选择独立的空文件夹，程序会复制记录、设置、封面、缓存和备份，校验数据库后切换位置并重启。原目录保留。
+
+![安装版设置页，可查看数据位置、迁移记录和导出三类备份](images/installed-settings.png)
 
 ## 首次使用
 
-1. 将 EXE 放进一个可写入的文件夹并双击运行。追番记录和设置保存在 EXE 同级的 `data-c/`，使用内置播放器需要 Microsoft Edge WebView2 Runtime。
-2. 在「本季番剧」搜索作品并加入追更，或在「补番列表」添加自己想看的作品。从「我的追更 → 同步日程」更新放送时间。
-3. 关闭主窗口会收起到托盘。从托盘菜单选择「退出 C 版」，或在主窗口按 `Ctrl+Q`，可以结束程序。升级或换电脑前，从托盘退出并备份整个 `data-c/`。
+在「本季番剧」搜索作品并加入追更，或在「补番列表」添加想看的作品。点击「我的追更 → 同步日程」更新放送时间。关闭主窗口会收起到托盘。从托盘菜单选择「退出 C 版」，或在主窗口按 `Ctrl+Q`，可以结束程序。
 
 ## 每周放送和桌面悬浮窗
 
@@ -30,7 +39,7 @@ AniDesk C 版是 Windows x64 桌面程序，用 Win32 和 Direct2D 提供季度�
 
 点「追更」后，C 版会为没有播放地址的作品后台查找 AGE。匹配会对照片名、原名、别名和首播信息，确认后把 AGE 作品页保存为默认地址。已有的播放地址会继续使用。网站暂时不可用时，可在「我的追更 → 作品详情 → 播放地址 → 管理」中选择「从 AGE 自动匹配」。
 
-打开自动绑定的地址时，内置播放器会读取 AGE 当前提供的集数。日程卡有集数时优先打开该集，普通播放从第一条线路可用的首集开始。对应集数暂未列出时会显示 AGE 作品页供选择。
+在「本季番剧」「我的追更」或「补番列表」点「内置播放」即可打开播放器。日程卡优先打开对应集数。普通播放会读取已有续播点或从已看集数的下一集开始。没有进度时从首个可用集数开始。对应集数暂未列出时会显示 AGE 作品页供选择。
 
 在「我的追更」或「补番列表」打开已保存的 AGE 具体集数地址，会进入 C 版内置播放器。播放器在线加载视频流，提供播放、暂停、进度条、快退或快进 10 秒和音量控制。视频以原比例显示，下载功能暂缓。
 
@@ -38,7 +47,7 @@ AniDesk C 版是 Windows x64 桌面程序，用 Win32 和 Direct2D 提供季度�
 
 播放器将每部作品的最近观看位置写入 C 版自己的数据库。点「继续上次观看」可从保存的位置继续。视频自然结束且实际播放达到 80% 时，会记录为看完。
 
-内置播放器使用 Microsoft WebView2，配置存放在 `data-c/player/profile/`。需要在站点切换线路或处理网页提示时，可点播放窗口的「原网页」。缺少 WebView2 运行时的电脑可从播放窗口点「获取 WebView2」。其他站点的地址使用系统默认浏览器打开。
+内置播放器使用 Microsoft WebView2，配置保存在数据目录的 `player/profile/` 下。需要在站点切换线路或处理网页提示时，可点播放窗口的「原网页」。缺少 WebView2 运行时的电脑可从播放窗口点「获取 WebView2」。其他站点的地址使用系统默认浏览器打开。
 
 需要在 Chrome 或 Edge 中观看并记录进度时，从播放地址的「更多」或「管理」菜单选择「用浏览器扩展播放」。C 版扩展通过本机的 `127.0.0.1:18744` 回传。[安装 C 版扩展和配对](browser-extension/README.md)
 
@@ -56,27 +65,33 @@ AniDesk C 版是 Windows x64 桌面程序，用 Win32 和 Direct2D 提供季度�
 
 鼠标停在屏幕右侧靠上的边缘，或从托盘右键菜单点「显示追更悬浮窗」，可查看今天和昨天的追更日程。「我的追更」上方也有「悬浮窗」入口。鼠标移开后面板会收起，拖动标题可以换屏或换边。
 
-点卡片上的「播放」或直接点卡片会打开已保存的默认地址，有多个地址时可点「···」选择。AGE 具体集数从 C 版内置播放器打开，其他 HTTP/HTTPS 地址交给默认浏览器。未设置地址的作品可在「我的追更」里配置。
+点卡片上的「播放」或直接点卡片会按日程集数启动内置播放器。未保存 AGE 地址的作品会先尝试自动匹配。有多个地址时可点「···」选择。
 
-「设置 → 悬浮窗外观」可以独立调整宽度和高度，并实时预览柔和卡片、简洁列表和深色放映三种样式。列表支持平滑滚轮和拖动滚动条。开关、尺寸、样式和贴边位置保存在 C 版自己的 `data-c/settings.ini`。
+「设置 → 悬浮窗外观」可以独立调整宽度和高度，并实时预览柔和卡片、简洁列表和深色放映三种样式。列表支持平滑滚轮和拖动滚动条。开关、尺寸、样式和贴边位置保存在当前数据目录的 `settings.ini`。
 
 ## 旧备份和数据副本
 
-C 版使用 EXE 同级的 `data-c/`，从源码构建运行时对应 `build/data-c/`。如果从 Python 版迁移，可从「设置 → 本地备份」导入追更、补番和仓库的 `.anibackup`。导入会校验 ZIP 和 SHA-256，在 `data-c/backups/` 保存操作前的数据库副本，再提交合并结果。三类记录均可导出为轻量备份。
+便携版使用 EXE 同级的 `data-c/`，安装版使用向导中选定的数据目录。如果从 Python 版迁移，可从「设置 → 本地备份」导入追更、补番和仓库的 `.anibackup`。导入会校验 ZIP 和 SHA-256，在当前数据目录的 `backups/` 中保存操作前的数据库副本，再提交合并结果。三类记录均可导出为轻量备份。
 
-需要用完整 SQLite 副本开始时，先从托盘退出源程序和 C 版，备份现有数据，再从 `AniDesk-c` 目录执行以下命令。将示例路径替换成实际的源数据库文件。重新复制会替换 `build/data-c/anidesk.db`。
+从源码运行便携版并需要用完整 SQLite 副本开始时，先从托盘退出源程序和 C 版，备份现有数据，再从 `AniDesk-c` 目录执行以下命令。将示例路径替换成实际的源数据库文件。重新复制会替换 `build/data-c/anidesk.db`。
 
 ```powershell
 .\copy-data.ps1 -Database 'C:\path\to\anidesk.db'
 ```
 
-本地封面缓存位于 `data-c/covers/`。旧备份内嵌的封面会随记录导入。内置播放随 EXE 提供。使用外部浏览器扩展时还需分享 `browser-extension-c` 目录。数据目录含私人记录和播放地址。
+本地封面缓存在数据目录的 `covers/` 下。旧备份内嵌的封面会随记录导入。打开追更、补番或已看列表时，程序会在后台补下载已记录的 Bangumi 封面。
 
 ## 外观和构建
 
 侧栏「设置」提供夏日汽水、星空放映室和樱花日常。主题保存在 C 版自己的设置文件中。
 
 在 Windows 的 PowerShell 中，从 `AniDesk-c/` 运行构建。使用 MSYS2 UCRT64 GCC、windres、SQLite 和 libarchive 的静态开发库。第一次构建会从 NuGet 下载并校验固定版本的 WebView2 SDK。构建结果在 `build/`，截图在 `build/preview/`。
+
+运行 `.\package.ps1` 构建当前用户安装包 `build/AniDesk-Setup-x64.exe`。脚本会执行 C 测试，在 `build/pack-tools/` 准备便携 Inno Setup 6.7.4、简体中文翻译和 Microsoft WebView2 引导程序。运行 `.\package.ps1 -SmokeTest` 会用独立测试名称验证安装、迁移、覆盖升级和卸载。测试期间会临时创建测试快捷方式和当前用户卸载项。
+
+安装器支持 `/DIR="E:\AniDesk"` 和可选的 `/DATADIR="D:\我的追番"`。静默升级默认沿用原来的数据位置。完成安装测试后，可用 `.\tests\installer_test.ps1 -CrossDrive` 验证旧版布局和跨盘迁移，需 C 盘临时目录和可写的 E 盘。
+
+以下命令构建便携版并生成预览图。
 
 ```powershell
 .\build.ps1 -Test -Preview
@@ -94,4 +109,4 @@ Start-Process .\build\AniDesk-C.exe -ArgumentList '--demo'
 
 番剧目录和放送星期来自 Bangumi，逐集日程来自 AniList。预计日期使用 bangumi-data 的放送规律计算。[bangumi-data](https://github.com/bangumi-data/bangumi-data) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
-EXE 对应的第三方许可和 GNU libiconv 构建源码可在发行附件中获取。[第三方依赖资料](https://github.com/lty071/AniDesk/releases/download/c-v0.1.0/AniDesk-C-ThirdParty-v0.1.0.zip)
+安装版的第三方许可和 GNU libiconv 构建源码可在发行附件中获取。[第三方依赖资料](https://github.com/lty071/AniDesk/releases/download/c-v0.1.1/AniDesk-C-ThirdParty-v0.1.1.zip)

@@ -134,7 +134,7 @@ static int migration_version(sqlite3 *db)
     return version;
 }
 
-static bool copy_to_snapshot(const wchar_t *database, const wchar_t *destination)
+bool storage_copy_database(const wchar_t *database, const wchar_t *destination)
 {
     HANDLE reserved = CreateFileW(destination, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (reserved == INVALID_HANDLE_VALUE) return false;
@@ -152,6 +152,44 @@ static bool copy_to_snapshot(const wchar_t *database, const wchar_t *destination
     sqlite3_close(src);
     if (!success) DeleteFileW(destination);
     return success;
+}
+
+bool storage_valid_copy(const wchar_t *path)
+{
+    sqlite3 *copy = storage_read(path);
+    sqlite3_stmt *check = NULL;
+    bool valid = copy && storage_has_table(copy, "c_schedule_cache") && storage_has_table(copy, "anime") &&
+        migration_version(copy) == 5 && sqlite3_prepare_v2(copy, "PRAGMA quick_check", -1, &check, NULL) == SQLITE_OK &&
+        sqlite3_step(check) == SQLITE_ROW && sqlite3_column_text(check, 0) &&
+        strcmp((const char *)sqlite3_column_text(check, 0), "ok") == 0;
+    sqlite3_finalize(check);
+    sqlite3_close(copy);
+    return valid;
+}
+
+// Use a SQLite snapshot so committed WAL pages are included. Publish only a
+// validated, standalone database and never replace an existing installation.
+bool storage_import_portable(const wchar_t *source, const wchar_t *database, const wchar_t *preferences)
+{
+    const wchar_t *leaf = wcsrchr(source, L'\\');
+    if (!leaf || _wcsicmp(leaf + 1, L"data-c") || wcslen(source) + 20 >= PORTABLE_PATH_LENGTH ||
+        wcslen(database) + 32 >= PORTABLE_PATH_LENGTH) return false;
+    wchar_t path[PORTABLE_PATH_LENGTH], temp[PORTABLE_PATH_LENGTH];
+    const wchar_t *suffixes[] = {L"", L"-wal", L"-shm", L"-journal"};
+    for (size_t i = 0; i < ARRAYSIZE(suffixes); ++i) {
+        swprintf(path, ARRAYSIZE(path), L"%ls%ls", database, suffixes[i]);
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    }
+    swprintf(path, ARRAYSIZE(path), L"%ls\\anidesk.db", source);
+    swprintf(temp, ARRAYSIZE(temp), L"%ls.%lu.tmp", database, GetCurrentProcessId());
+    if (!storage_copy_database(path, temp)) return false;
+    if (!storage_valid_copy(temp) || !MoveFileW(temp, database)) {
+        DeleteFileW(temp);
+        return false;
+    }
+    swprintf(path, ARRAYSIZE(path), L"%ls\\settings.ini", source);
+    CopyFileW(path, preferences, TRUE);
+    return true;
 }
 
 bool storage_snapshot(const wchar_t *database, const wchar_t *directory, const wchar_t *reason)
@@ -172,7 +210,7 @@ bool storage_snapshot(const wchar_t *database, const wchar_t *directory, const w
         (unsigned)current.wYear, (unsigned)current.wMonth, (unsigned)current.wDay,
         (unsigned)current.wHour, (unsigned)current.wMinute, (unsigned)current.wSecond,
         (unsigned)current.wMilliseconds, GetCurrentProcessId(), number);
-    return size > 0 && size < (int)ARRAYSIZE(destination) && copy_to_snapshot(database, destination);
+    return size > 0 && size < (int)ARRAYSIZE(destination) && storage_copy_database(database, destination);
 }
 
 static bool prepare_directory(const wchar_t *database, wchar_t *directory, size_t capacity)

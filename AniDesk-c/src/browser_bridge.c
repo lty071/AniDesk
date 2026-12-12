@@ -258,11 +258,12 @@ static bool authorized(const BrowserBridge *bridge, const char *auth)
     return mismatch == 0;
 }
 
-static bool watchable(sqlite3 *db, const char *id)
+static bool watchable(sqlite3 *db, const char *id, bool from_player)
 {
     sqlite3_stmt *row = NULL;
-    bool ok = db && id && sqlite3_prepare_v2(db, "SELECT 1 FROM follow_records WHERE anime_id=?1"
-        " UNION ALL SELECT 1 FROM backlog_records WHERE anime_id=?1 LIMIT 1", -1, &row, NULL) == SQLITE_OK
+    const char *sql = from_player ? "SELECT 1 FROM anime WHERE id=?1" :
+        "SELECT 1 FROM follow_records WHERE anime_id=?1 UNION ALL SELECT 1 FROM backlog_records WHERE anime_id=?1 LIMIT 1";
+    bool ok = db && id && sqlite3_prepare_v2(db, sql, -1, &row, NULL) == SQLITE_OK
         && sqlite3_bind_text(row, 1, id, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(row) == SQLITE_ROW;
     sqlite3_finalize(row);
     return ok;
@@ -272,7 +273,7 @@ static bool watchable_wide(const BrowserBridge *bridge, const wchar_t *id)
 {
     sqlite3 *db = storage_read(bridge->database);
     char *encoded = storage_utf8(id);
-    bool ok = watchable(db, encoded);
+    bool ok = watchable(db, encoded, false);
     free(encoded);
     sqlite3_close(db);
     return ok;
@@ -369,11 +370,11 @@ static bool update_watch(sqlite3 *db, const char *id, const char *event, const c
 }
 
 static int persist_watch(sqlite3 *db, const char *id, const char *event, const char *at, const char *url,
-                         int episode, double position, bool complete, bool *changed)
+                         int episode, double position, bool complete, bool from_player, bool *changed)
 {
     if (!db || !storage_exec(db, "BEGIN IMMEDIATE")) return 503;
     int status = 503;
-    if (!watchable(db, id)) status = 409;
+    if (!watchable(db, id, from_player)) status = 409;
     else if (update_watch(db, id, event, at, url, episode, position, complete, changed) &&
              storage_exec(db, "COMMIT")) status = 200;
     if (status != 200) storage_exec(db, "ROLLBACK");
@@ -395,7 +396,7 @@ bool browser_record_local(const wchar_t *database, const wchar_t *id, const wcha
     char *owner = storage_utf8(id), *address = storage_utf8(canonical);
     sqlite3 *db = owner && address ? storage_open(database) : NULL;
     bool changed = false;
-    bool ok = persist_watch(db, owner, event, at, address, episode, position, complete, &changed) == 200 && changed;
+    bool ok = persist_watch(db, owner, event, at, address, episode, position, complete, true, &changed) == 200 && changed;
     sqlite3_close(db);
     free(owner);
     free(address);
@@ -452,7 +453,7 @@ static int record_watch(sqlite3 *db, const Request *request, bool complete, bool
             url && (int)strlen(source_url) == sqlite3_column_bytes(row, 2) && browser_episode(url, &route, path) && episode == route;
         if (valid) {
             char *canonical = storage_utf8(path);
-            result = canonical ? persist_watch(db, id, event, at, canonical, episode, position, complete, changed) : 503;
+            result = canonical ? persist_watch(db, id, event, at, canonical, episode, position, complete, false, changed) : 503;
             free(canonical);
         }
         free(url);

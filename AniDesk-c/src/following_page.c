@@ -179,6 +179,15 @@ void button(FollowingPage *page, Graphics *graphics, Rect rect, Rect clip, const
     unsigned ink = primary ? p->primary_text : action == ACTION_NONE ? p->muted : p->text;
     if (hot && primary) fill = blend(fill, p->surface, 12);
     paint_rounded(graphics, rect, 8, fill, line, focused ? 2 : 1);
+    unsigned icon = hot || focused ? p->primary : ink;
+    if (action == ACTION_PREVIOUS || action == ACTION_NEXT) {
+        paint_chevron(graphics, rect, action == ACTION_PREVIOUS ? CHEVRON_LEFT : CHEVRON_RIGHT, 12, icon);
+        return;
+    }
+    if (action == ACTION_LIBRARY_LINKS) {
+        paint_chevron(graphics, box(rect.right - 26, rect.top, 20, height_of(rect)), CHEVRON_DOWN, 9, icon);
+        rect.right -= 18;
+    }
     paint_text(graphics, rect, label, ink, 13, TEXT_CENTER | (primary ? TEXT_BOLD : 0));
 }
 
@@ -213,7 +222,12 @@ static void sidebar(FollowingPage *page, Graphics *graphics, float height)
         paint_text(graphics, box(29, y, 120, 44), navigation[index], selected ? p->primary_text : p->text,
                    14, selected ? TEXT_BOLD : 0);
     }
-    paint_text(graphics, box(16, bottom - 39, 151, 25), L"C 预览 · Local First", p->muted, 13, 0);
+#ifdef ANIDESK_INSTALLED
+    const wchar_t *edition = L"安装版 · 本地保存";
+#else
+    const wchar_t *edition = L"便携版 · 本地保存";
+#endif
+    paint_text(graphics, box(16, bottom - 39, 151, 25), edition, p->muted, 13, 0);
 }
 
 void page_header(Graphics *graphics, const Palette *p, float x, const wchar_t *title, const wchar_t *description)
@@ -448,6 +462,8 @@ static void work_detail(FollowingPage *page, Graphics *graphics)
     }
     paint_text(graphics, box(x, y, width, 37), schedule, p->muted, 13, TEXT_TOP | TEXT_WRAP);
     y += 43;
+    button(page, graphics, box(x, y, width, 38), clip, L"内置播放", work ? ACTION_PLAY : ACTION_NONE, 0, work != NULL, false);
+    y += 44;
     if (summary_lines) {
         paint_text(graphics, box(x, y, width, 18 * (float)summary_lines), work->summary, p->muted, 13, TEXT_TOP | TEXT_WRAP);
         y += 18 * (float)summary_lines;
@@ -458,16 +474,18 @@ static void work_detail(FollowingPage *page, Graphics *graphics)
     bool has_link = work && page->link < work->link_count;
     wchar_t label[170];
     if (has_link) link_label(&work->links[page->link], label, ARRAYSIZE(label));
-    else wcscpy(label, L"尚未添加播放地址");
+    else wcscpy(label, work ? L"播放时从 AGE 查找片源" : L"尚未添加播放地址");
     Rect field = box(x, y + 24, width, 37);
     page->link_field = field;
     int hit = add_hit(page, intersection(field, clip), has_link ? ACTION_LINK_MENU : ACTION_NONE, 0);
     bool focused = hit >= 0 && page->focus == hit;
-    paint_rounded(graphics, field, 7, p->surface, focused ? p->primary : p->border, focused ? 2 : 1);
+    bool active = hit >= 0 && (focused || page->link_menu ||
+                  contains(intersection(field, clip), page->mouse_x, page->mouse_y));
+    paint_rounded(graphics, field, 7, p->surface, active ? p->primary : p->border, focused ? 2 : 1);
     paint_text(graphics, box(x + 9, y + 24, width - 32, 37), label, has_link ? p->text : p->muted, 13, 0);
-    if (has_link) paint_text(graphics, box(field.right - 26, field.top, 19, 35), L"⌄", p->text, 14, TEXT_CENTER);
-    button(page, graphics, box(x, y + 68, width, 38), clip, L"打开地址", has_link ? ACTION_PLAY : ACTION_NONE, 0, has_link, false);
-    wchar_t watch[140] = L"尚无浏览器观看记录";
+    if (has_link) paint_chevron(graphics, box(field.right - 28, field.top, 20, height_of(field)),
+                                page->link_menu ? CHEVRON_UP : CHEVRON_DOWN, 10, active ? p->primary : p->text);
+    wchar_t watch[140] = L"尚无观看记录";
     if (can_resume) {
         wchar_t position[30];
         if (work->completed) wcscpy(position, L"已看完");
@@ -479,13 +497,13 @@ static void work_detail(FollowingPage *page, Graphics *graphics)
             swprintf(watch, ARRAYSIZE(watch), L"上次观看第 %d 集 · %ls", work->resume_episode, position);
         }
     }
-    paint_text(graphics, box(x, y + 111, width, watch_height), watch, p->muted, 13, TEXT_TOP | TEXT_WRAP);
+    paint_text(graphics, box(x, y + 67, width, watch_height), watch, p->muted, 13, TEXT_TOP | TEXT_WRAP);
     if (can_resume) {
-        button(page, graphics, box(x, y + 116 + watch_height, width, 36), clip, L"打开上次观看地址",
+        button(page, graphics, box(x, y + 72 + watch_height, width, 36), clip, L"打开上次观看地址",
                ACTION_RESUME, 0, false, false);
     }
     if (work) {
-        float archive_y = y + 119 + watch_height + (can_resume ? 42 : 0);
+        float archive_y = y + 75 + watch_height + (can_resume ? 42 : 0);
         float half = (width - 8) / 2;
         button(page, graphics, box(x, archive_y, half, 36), clip, L"看完并归档",
                ACTION_ARCHIVE_FOLLOWING, 0, false, false);
@@ -532,51 +550,65 @@ static void settings_page(FollowingPage *page, Graphics *graphics, Rect view)
     const Palette *p = &palettes[page->theme];
     float x = view.left;
     float width = fminf(width_of(view), 1060);
-    page_header(graphics, p, x, L"设置", L"外观 · 选择主题并应用到本机");
+    page_header(graphics, p, x, L"设置", L"主题外观、悬浮窗与本地数据");
     button(page, graphics, box(x + width - 142, 27, 142, 36), view,
            page->reminder_enabled ? L"桌面悬浮窗 · 已开启" : L"桌面悬浮窗 · 已关闭",
            ACTION_TOGGLE_REMINDER, 0, false, page->reminder_enabled);
     button(page, graphics, box(x + width - 259, 27, 109, 36), view, L"悬浮窗外观",
            ACTION_REMINDER_APPEARANCE, 0, false, false);
-    Rect card = box(x, 101, width, 322);
+    Rect card = box(x, 85, width, 273);
     paint_rounded(graphics, card, 12, p->surface, p->border, 1);
-    paint_text(graphics, box(x + 16, 113, width - 32, 30), L"主题风格", p->text, 18, TEXT_BOLD);
+    paint_text(graphics, box(x + 16, 94, width - 32, 30), L"主题风格", p->text, 18, TEXT_BOLD);
     float tile_width = (width - 56) / 3;
     for (size_t index = 0; index < THEME_COUNT; ++index) {
         float left = x + 16 + (tile_width + 12) * (float)index;
-        Rect tile = box(left, 153, tile_width, 196);
+        Rect tile = box(left, 133, tile_width, 164);
         const Palette *preview = &palettes[index];
         int hit = add_hit(page, tile, ACTION_THEME, index);
         bool selected = (Theme)index == page->theme;
         bool highlight = selected || (hit >= 0 && page->focus == hit) || contains(tile, page->mouse_x, page->mouse_y);
         paint_rounded(graphics, tile, 9, selected ? p->soft : p->surface, highlight ? p->primary : p->border, selected ? 2 : 1);
-        Rect scene = box(left + 10, 163, tile_width - 20, 111);
+        Rect scene = box(left + 10, 143, tile_width - 20, 86);
         paint_rounded(graphics, scene, 7, preview->base, preview->border, 0);
         float picture_width = fminf(72, width_of(scene) / 3);
         paint_picture(graphics, box(scene.left, scene.top, picture_width, height_of(scene)), NULL, 110 + (unsigned)index, 6, .6f);
         float sample_x = scene.left + picture_width + 10;
         float available = scene.right - sample_x - 10;
-        paint_rounded(graphics, box(sample_x, 179, available, 20), 4, preview->primary, preview->primary, 0);
-        paint_rounded(graphics, box(sample_x, 211, available, 46), 5, preview->surface, preview->border, 1);
-        paint_text(graphics, box(left + 12, 279, tile_width - 24, 28), preview->name, p->text, 16, TEXT_BOLD);
-        paint_text(graphics, box(left + 12, 308, tile_width - 24, 31), preview->description, p->muted, 12, TEXT_TOP | TEXT_WRAP);
+        paint_rounded(graphics, box(sample_x, 154, available, 18), 4, preview->primary, preview->primary, 0);
+        paint_rounded(graphics, box(sample_x, 181, available, 37), 5, preview->surface, preview->border, 1);
+        paint_text(graphics, box(left + 12, 232, tile_width - 24, 25), preview->name, p->text, 16, TEXT_BOLD);
+        paint_text(graphics, box(left + 12, 258, tile_width - 24, 33), preview->description, p->muted, 12, TEXT_TOP | TEXT_WRAP);
     }
-    button(page, graphics, box(card.right - 110, 367, 94, 36), card, L"应用外观", ACTION_APPLY_THEME, 0, true, false);
-    button(page, graphics, box(card.right - 212, 367, 94, 36), card, L"撤销预览", ACTION_REVERT_THEME, 0, false, false);
-    button(page, graphics, box(card.left + 16, 367, 94, 36), card, L"恢复默认", ACTION_RESET_THEME, 0, false, false);
+    button(page, graphics, box(card.right - 110, 309, 94, 36), card, L"应用外观", ACTION_APPLY_THEME, 0, true, false);
+    button(page, graphics, box(card.right - 212, 309, 94, 36), card, L"撤销预览", ACTION_REVERT_THEME, 0, false, false);
+    button(page, graphics, box(card.left + 16, 309, 94, 36), card, L"恢复默认", ACTION_RESET_THEME, 0, false, false);
 
-    Rect backup = box(x, 440, width, 133);
+    Rect directory = box(x, 370, width, 75);
+    paint_rounded(graphics, directory, 12, p->surface, p->border, 1);
+    paint_text(graphics, box(x + 16, 379, width - 265, 27), L"数据保存位置", p->text, 18, TEXT_BOLD);
+    const wchar_t *path = graphics->data_directory;
+#ifdef ANIDESK_INSTALLED
+    if (!path) path = L"E:\\AniDesk\\Data";
+    button(page, graphics, box(directory.right - 116, 390, 100, 36), directory, L"迁移数据",
+           !page->sample && !page->busy ? ACTION_DATA_MOVE : ACTION_NONE, 0, false, false);
+#else
+    if (!path) path = L"便携版目录\\data-c";
+#endif
+    paint_text(graphics, box(x + 16, 408, width - 255, 24), path, p->muted, 13, 0);
+    button(page, graphics, box(directory.right - 224, 390, 100, 36), directory, L"打开目录",
+           page->sample ? ACTION_NONE : ACTION_DATA_OPEN, 0, false, false);
+    Rect backup = box(x, 457, width, 96);
     paint_rounded(graphics, backup, 12, p->surface, p->border, 1);
-    paint_text(graphics, box(x + 16, 451, width - 32, 27), L"本地备份", p->text, 18, TEXT_BOLD);
-    paint_text(graphics, box(x + 16, 481, width - 32, 23), L"导入旧版 .anibackup，或按类别导出本机记录。", p->muted, 13, 0);
+    paint_text(graphics, box(x + 16, 466, 87, 27), L"本地备份", p->text, 18, TEXT_BOLD);
+    paint_text(graphics, box(x + 110, 468, width - 126, 24), L"导入旧版 .anibackup，或按类别导出本机记录。", p->muted, 13, 0);
     bool active = !page->sample && !page->busy;
-    button(page, graphics, box(x + 16, 520, 102, 36), backup, L"导入备份",
+    button(page, graphics, box(x + 16, 504, 102, 36), backup, L"导入备份",
            active ? ACTION_BACKUP_IMPORT : ACTION_NONE, 0, active, false);
-    button(page, graphics, box(x + 130, 520, 102, 36), backup, L"导出追更",
+    button(page, graphics, box(x + 130, 504, 102, 36), backup, L"导出追更",
            active ? ACTION_BACKUP_EXPORT : ACTION_NONE, 0, false, false);
-    button(page, graphics, box(x + 244, 520, 102, 36), backup, L"导出补番",
+    button(page, graphics, box(x + 244, 504, 102, 36), backup, L"导出补番",
            active ? ACTION_BACKUP_EXPORT : ACTION_NONE, 1, false, false);
-    button(page, graphics, box(x + 358, 520, 102, 36), backup, L"导出仓库",
+    button(page, graphics, box(x + 358, 504, 102, 36), backup, L"导出仓库",
            active ? ACTION_BACKUP_EXPORT : ACTION_NONE, 2, false, false);
 }
 
@@ -593,7 +625,7 @@ void page_render(FollowingPage *page, Graphics *graphics, float width, float hei
     sidebar(page, graphics, height);
     const wchar_t *status = page->sample ? L"功能展示 · 示例作品与观看记录" : L"准备就绪";
     if (page->notice) status = page->notice;
-    if (page->status == SCHEDULE_MISSING) status = L"可在设置中导入备份，或将副本复制到 data-c\\anidesk.db";
+    if (page->status == SCHEDULE_MISSING) status = L"可在本季番剧中开始追更，或在设置中导入备份";
     if (page->status == SCHEDULE_UNREADABLE) status = L"数据库副本无法读取，请重新复制后刷新";
     paint_fill(graphics, box(0, height - footer_height, width, footer_height), p->sidebar);
     paint_fill(graphics, box(0, height - footer_height, width, 1), p->border);
@@ -628,9 +660,9 @@ void page_render(FollowingPage *page, Graphics *graphics, float width, float hei
     SYSTEMTIME last = calendar_parts(page->monday + 6);
     swprintf(label, ARRAYSIZE(label), L"%04u.%02u.%02u — %02u.%02u", (unsigned)first.wYear, (unsigned)first.wMonth,
              (unsigned)first.wDay, (unsigned)last.wMonth, (unsigned)last.wDay);
-    button(page, graphics, box(x, 134, 38, 37), view, L"‹", ACTION_PREVIOUS, 0, false, false);
+    button(page, graphics, box(x, 134, 38, 37), view, NULL, ACTION_PREVIOUS, 0, false, false);
     paint_text(graphics, box(x + 44, 134, 148, 37), label, p->text, 14, TEXT_BOLD);
-    button(page, graphics, box(x + 194, 134, 38, 37), view, L"›", ACTION_NEXT, 0, false, false);
+    button(page, graphics, box(x + 194, 134, 38, 37), view, NULL, ACTION_NEXT, 0, false, false);
     button(page, graphics, box(x + 238, 134, 54, 37), view, L"本周", ACTION_CURRENT, 0, false, false);
 
     size_t pending = 0;
