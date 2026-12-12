@@ -318,7 +318,8 @@ static void test_age_bindings(const wchar_t *database)
         "('age-a',601,0,'青空邮局','青空郵便局','','','',2026,'FALL','2026-10-07','unknown',''),"
         "('age-b',602,0,'青空邮局','青空郵便局','','','',2026,'FALL','2026-10-07','unknown',''),"
         "('age-c',603,0,'青空邮局','青空郵便局','','','',2026,'FALL','2026-10-07','unknown',''),"
-        "('age-d',604,0,'青空邮局','青空郵便局','','','',2026,'FALL','2026-10-07','unknown','')"));
+        "('age-d',604,0,'青空邮局','青空郵便局','','','',2026,'FALL','2026-10-07','unknown',''),"
+        "('age-e',605,0,'青空邮局','青空郵便局','','','',2026,'FALL','2026-10-07','unknown','')"));
     sqlite3_close(db);
     good(database, WORK_FOLLOW, (LibraryEdit){.id = L"age-a"});
     good(database, WORK_FOLLOW, (LibraryEdit){.id = L"age-b"});
@@ -326,35 +327,110 @@ static void test_age_bindings(const wchar_t *database)
     good(database, WORK_FOLLOW, (LibraryEdit){.id = L"age-d"});
 
     AgeMock mock = {.html = alias};
-    assert(age_bind_following(database, L"age-a", age_mock, &mock, NULL) == AGE_BOUND);
-    assert(age_automatic_address(database, L"age-a", automatic));
+    assert(age_bind(database, L"age-a", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_BOUND);
+    AgePlayback playback;
+    assert(age_saved_playback(database, L"age-a", NULL, 0, &playback) && wcscmp(playback.url, automatic) == 0 && playback.episode == 0);
     assert(check_row(database, "SELECT count(*)=1 AND min(is_default)=1 FROM playback_links WHERE anime_id='age-a'"));
-    assert(age_bind_following(database, L"age-a", age_mock, &mock, NULL) == AGE_ALREADY_CONFIGURED && mock.calls == 1);
+    assert(age_bind(database, L"age-a", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_ALREADY_CONFIGURED && mock.calls == 1);
 
     mock = (AgeMock){.html = ambiguous};
-    assert(age_bind_following(database, L"age-b", age_mock, &mock, NULL) == AGE_AMBIGUOUS && mock.calls == 2);
+    assert(age_bind(database, L"age-b", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_AMBIGUOUS && mock.calls == 2);
     assert(check_row(database, "SELECT count(*)=0 FROM playback_links WHERE anime_id='age-b'"));
     mock = (AgeMock){0};
-    assert(age_bind_following(database, L"age-b", age_mock, &mock, NULL) == AGE_UNAVAILABLE && mock.calls == 1);
+    assert(age_bind(database, L"age-b", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_UNAVAILABLE && mock.calls == 1);
     mock = (AgeMock){.html = "<html></html>"};
-    assert(age_bind_following(database, L"age-b", age_mock, &mock, NULL) == AGE_NOT_FOUND && mock.calls == 2);
+    assert(age_bind(database, L"age-b", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_NOT_FOUND && mock.calls == 2);
     mock = (AgeMock){.html = alias};
-    assert(age_bind_following(database, L"age-b", age_mock, &mock, NULL) == AGE_BOUND);
+    assert(age_bind(database, L"age-b", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_BOUND);
 
     mock = (AgeMock){.html = alias, .database = database, .add_manual_to = L"age-c"};
-    assert(age_bind_following(database, L"age-c", age_mock, &mock, NULL) == AGE_ALREADY_CONFIGURED);
+    assert(age_bind(database, L"age-c", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_ALREADY_CONFIGURED);
     assert(check_row(database, "SELECT count(*)=1 AND min(is_default)=1 AND min(url)='https://example.org/watch'"
         " FROM playback_links WHERE anime_id='age-c'"));
-    assert(!age_automatic_address(database, L"age-c", automatic));
+    assert(!age_saved_playback(database, L"age-c", NULL, 0, &playback));
     mock = (AgeMock){.html = alias, .database = database, .unfollow = L"age-d"};
-    assert(age_bind_following(database, L"age-d", age_mock, &mock, NULL) == AGE_ALREADY_CONFIGURED);
+    assert(age_bind(database, L"age-d", AGE_MATCH_FOLLOWING, age_mock, &mock, NULL) == AGE_ALREADY_CONFIGURED);
     assert(check_row(database, "SELECT count(*)=0 FROM playback_links WHERE anime_id='age-d'"));
     volatile LONG cancel = 1;
-    assert(age_bind_following(database, L"age-d", age_mock, &mock, &cancel) == AGE_CANCELLED && mock.calls == 1);
+    assert(age_bind(database, L"age-d", AGE_MATCH_FOLLOWING, age_mock, &mock, &cancel) == AGE_CANCELLED && mock.calls == 1);
+
+    const wchar_t *legacy_detail = L"http://AGEDM.IO/detail/102/?from=legacy#episodes";
+    good(database, LINK_ADD, (LibraryEdit){.id = L"age-c", .url = legacy_detail, .name = L"旧地址"});
+    mock = (AgeMock){.html = alias};
+    assert(age_bind(database, L"age-c", AGE_MATCH_ON_DEMAND, age_mock, &mock, NULL) == AGE_ALREADY_CONFIGURED && !mock.calls);
+    assert(age_saved_playback(database, L"age-c", NULL, 0, &playback) && wcscmp(playback.url, automatic) == 0 && playback.episode == 0);
+    const wchar_t *watched = L"https://www.agedm.io/play/102/2/5";
+    assert(browser_record_local(database, L"age-c", watched, 47, false));
+    assert(age_saved_playback(database, L"age-c", legacy_detail, 0, &playback) && wcscmp(playback.url, watched) == 0);
+    assert(age_saved_playback(database, L"age-c", legacy_detail, 8, &playback) && playback.episode == 8 &&
+        wcscmp(playback.url, automatic) == 0);
+    assert(browser_record_local(database, L"age-c", watched, 1400, true));
+    assert(age_saved_playback(database, L"age-c", NULL, 0, &playback) && playback.episode == 6 && wcscmp(playback.url, automatic) == 0);
+
+    good(database, WORK_ADD_BACKLOG, (LibraryEdit){.id = L"age-d"});
+    good(database, WORK_PROGRESS, (LibraryEdit){.id = L"age-d", .episode = 4});
+    good(database, LINK_ADD, (LibraryEdit){.id = L"age-d", .url = L"https://example.org/watch", .name = L"外部地址"});
+    assert(!age_saved_playback(database, L"age-d", NULL, 0, &playback));
+    assert(age_bind(database, L"age-d", AGE_MATCH_ON_DEMAND, age_mock, &mock, NULL) == AGE_BOUND);
+    assert(age_saved_playback(database, L"age-d", NULL, 0, &playback) && playback.episode == 5 && wcscmp(playback.url, automatic) == 0);
+    assert(check_row(database, "SELECT count(*)=2 AND sum(is_default AND url='https://example.org/watch')=1"
+        " FROM playback_links WHERE anime_id='age-d'"));
+
+    assert(age_bind(database, L"age-e", AGE_MATCH_ON_DEMAND, age_mock, &mock, NULL) == AGE_BOUND);
+    assert(age_saved_playback(database, L"age-e", NULL, 0, &playback) && !playback.episode);
+    assert(browser_record_local(database, L"age-e", watched, 18, false));
+    assert(browser_resume_position(database, L"age-e", watched) == 18);
+    assert(check_row(database, "SELECT NOT EXISTS(SELECT 1 FROM follow_records WHERE anime_id='age-e')"
+        " AND NOT EXISTS(SELECT 1 FROM backlog_records WHERE anime_id='age-e')"));
+    assert(!age_series_url(L"https://www.agedm.io.example.net/detail/102", NULL));
 }
 
 #undef AGE_CARD
 #undef AGE_FIELD
+
+static HttpResponse cover_mock(void *context, const wchar_t *url, const char *query)
+{
+    Mock *mock = context;
+    assert(!query && wcscmp(url, L"https://lain.bgm.tv/pic/saved-test.jpg") == 0);
+    if (++mock->calls == mock->fail_at) return (HttpResponse){.status = 503};
+    const char jpeg[] = "\xff\xd8\xff" "cover";
+    return (HttpResponse){.status = 200, .body = _strdup(jpeg), .length = sizeof jpeg - 1};
+}
+
+static void test_saved_covers(const wchar_t *database, const wchar_t *directory)
+{
+    sqlite3 *db = storage_open(database);
+    assert(db && storage_exec(db, "INSERT INTO anime VALUES"
+        "('cover-old',631,0,'Saved','','','https://lain.bgm.tv/pic/saved-test.jpg','',2025,'SPRING','','unknown',''),"
+        "('cover-shared',632,0,'Shared','','','https://lain.bgm.tv/pic/saved-test.jpg','',2025,'SPRING','','unknown',''),"
+        "('cover-embedded',633,0,'Embedded','','','https://lain.bgm.tv/pic/unused.jpg','data:image/png;base64,AA==',2025,'SPRING','','unknown',''),"
+        "('cover-archive',634,0,'Archive','','','https://lain.bgm.tv/pic/archive-test.jpg','',2025,'SPRING','','unknown',''),"
+        "('cover-catalog',635,0,'Catalog only','','','https://lain.bgm.tv/pic/catalog-only.jpg','',2025,'SPRING','','unknown','')"));
+    sqlite3_close(db);
+    good(database, WORK_ADD_BACKLOG, (LibraryEdit){.id = L"cover-old"});
+    good(database, WORK_ADD_BACKLOG, (LibraryEdit){.id = L"cover-shared"});
+    good(database, WORK_ADD_BACKLOG, (LibraryEdit){.id = L"cover-embedded"});
+    good(database, WORK_FOLLOW, (LibraryEdit){.id = L"cover-shared"});
+    good(database, WORK_ADD_ARCHIVE, (LibraryEdit){.id = L"cover-archive", .date = L"2026-12-12"});
+    LibraryItems covers = {0};
+    assert(catalog_saved_covers(database, COVERS_BACKLOG, &covers) && covers.count == 1);
+    const LibraryItem *item = &covers.items[0];
+    assert(*item->cover_key && wcscmp(item->cover_url, L"https://lain.bgm.tv/pic/saved-test.jpg") == 0);
+    Mock mock = {.fail_at = 1};
+    Catalog catalog = {.request = cover_mock, .context = &mock};
+    assert(!catalog_cover(&catalog, directory, item->cover_url, item->cover_key) && mock.calls == 1);
+    assert(catalog_cover(&catalog, directory, item->cover_url, item->cover_key) && mock.calls == 2);
+    wchar_t file[PORTABLE_PATH_LENGTH];
+    int size = swprintf(file, ARRAYSIZE(file), L"%ls\\covers\\%ls", directory, item->cover_key);
+    assert(size > 0 && (size_t)size < ARRAYSIZE(file) && GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES);
+    assert(!catalog_cover(&catalog, directory, item->cover_url, item->cover_key) && mock.calls == 2);
+    library_free_items(&covers);
+    assert(catalog_saved_covers(database, COVERS_ARCHIVE, &covers) && covers.count == 1 &&
+        wcscmp(covers.items[0].cover_url, L"https://lain.bgm.tv/pic/archive-test.jpg") == 0);
+    library_free_items(&covers);
+    assert(catalog_saved_covers(database, COVERS_BACKLOG | COVERS_ARCHIVE | COVERS_FOLLOWING, &covers) && covers.count == 2);
+    library_free_items(&covers);
+}
 
 static int live_catalog(const wchar_t *database, const wchar_t *directory)
 {
@@ -392,6 +468,7 @@ int wmain(int argc, wchar_t **argv)
     test_local_watch(database);
     test_unfollow(database);
     test_age_bindings(database);
-    puts("Library tests passed (catalog cache, follow and unfollow, backlog, archive, playback progress and AGE binding).");
+    test_saved_covers(database, argv[1]);
+    puts("Library tests passed (catalog and saved covers, follow and unfollow, backlog, archive, playback progress and AGE binding).");
     return 0;
 }

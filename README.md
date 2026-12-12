@@ -1,10 +1,14 @@
 # AniDesk · 桌面追番手账
 
-今晚哪部更新？上次关掉播放页时看到哪儿了？AniDesk 把新番的放送日历、旧番的观看进度和看完后的感想放在一个 Windows 桌面应用里。下载一个 EXE 就能用，记录保存在程序旁边的 `data/` 文件夹。
+今晚哪部更新？上次关掉播放页时看到哪儿了？AniDesk 把新番的放送日历、旧番的观看进度和看完后的感想放在一个 Windows 桌面应用里，个人记录保存在本机。
 
-**[下载 Python 版 Windows 便携版](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-v0.2.2.exe)** · [下载 Python 版 Chrome / Edge 扩展](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-browser-extension-v0.2.2.zip) · [所有版本](https://github.com/lty071/AniDesk/releases)
+| Windows x64 下载 | 使用方式 |
+| --- | --- |
+| [C 版安装包 v0.1.1 · 预览](https://github.com/lty071/AniDesk/releases/download/c-v0.1.1/AniDesk-Setup-x64.exe) | 安装到当前用户，可自选数据盘、复制便携版记录，包含内置播放器和浏览器扩展文件。 |
+| [C 版便携 EXE v0.1.0 · 预览](https://github.com/lty071/AniDesk/releases/download/c-v0.1.0/AniDesk-C-v0.1.0.exe) | 双击运行，记录放在 EXE 旁的 `data-c/`。[配套扩展](https://github.com/lty071/AniDesk/releases/download/c-v0.1.0/AniDesk-C-browser-extension-v0.1.0.zip) |
+| [Python 便携版 v0.2.2](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-v0.2.2.exe) | 双击运行，记录放在 EXE 旁的 `data/`。[配套扩展](https://github.com/lty071/AniDesk/releases/download/v0.2.2/AniDesk-browser-extension-v0.2.2.zip) |
 
-**C 原生版预览**　支持在桌面内选集、全屏播放和继续上次观看，也可用配套扩展在 Chrome 或 Edge 里记录进度。C 版使用独立的 `data-c/` 文件夹。[C 版功能截图与使用说明](AniDesk-c/README.md) · [下载 C 版](https://github.com/lty071/AniDesk/releases/tag/c-v0.1.0)
+**从 C 便携版迁移到安装版**　先从托盘退出便携版，在安装向导中勾选「复制便携版数据」，选择原来的 `data-c` 文件夹。安装后可以在「设置 → 数据保存位置」查看或迁移记录。[C 版截图和安装说明](AniDesk-c/README.md) · [所有版本](https://github.com/lty071/AniDesk/releases)
 
 ## 追新番，看这一周的放送表
 
@@ -32,7 +36,7 @@
 
 截图来自 v0.2.2，使用项目内置插画和虚构观看记录。扩展浮窗展示在本地示例播放页上。三张桌面截图分别使用「夏日汽水」「星空放映室」和「樱花日常」主题。
 
-## 安装、升级与备份
+## Python 便携版的运行、升级与备份
 
 - **首次使用**　将 EXE 放到有写入权限的文件夹，双击启动。支持 Windows 10/11 x64，无需安装 Python。浏览器扩展可按需安装。
 - **升级或换电脑**　先从托盘退出 AniDesk，备份 EXE 旁的整个 `data/` 文件夹。升级时把新版 EXE 放在它旁边，换电脑时把两者一起带走。

@@ -433,7 +433,7 @@ bool backup_import(const wchar_t *database, const wchar_t *directory, const wcha
     dispose_contents(&contents);
     if (!success) return report_error(result, L"旧备份记录无效或导入未完成，C 版原有记录已保留");
     result->restored = restored;
-    swprintf(result->message, ARRAYSIZE(result->message), L"已导入 %u 条%ls记录 · 操作前副本在 data-c\\backups", restored, labels[result->kind]);
+    swprintf(result->message, ARRAYSIZE(result->message), L"已导入 %u 条%ls记录 · 操作前副本在数据目录的 backups 文件夹", restored, labels[result->kind]);
     return true;
 }
 

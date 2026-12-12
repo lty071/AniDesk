@@ -172,6 +172,23 @@ void paint_line(Graphics *graphics, float x1, float y1, float x2, float y2, floa
     ID2D1RenderTarget_DrawLine(graphics->target, start, end, brush(graphics, rgb, 1), stroke, NULL);
 }
 
+void paint_chevron(Graphics *g, Rect rect, Chevron direction, float span, unsigned rgb)
+{
+    float x = (rect.left + rect.right) * .5f, y = (rect.top + rect.bottom) * .5f;
+    float h = span * .5f;
+    float dx = direction == CHEVRON_LEFT ? -1 : direction == CHEVRON_RIGHT ? 1 : 0;
+    float dy = direction == CHEVRON_UP ? -1 : direction == CHEVRON_DOWN ? 1 : 0;
+    float tip_x = x + dx * h * .5f, tip_y = y + dy * h * .5f;
+    float radius = span >= 11 ? 1 : .9f;
+    for (int side = -1; side <= 1; side += 2) {
+        float end_x = tip_x - dx * h + side * dy * h;
+        float end_y = tip_y - dy * h + side * dx * h;
+        paint_line(g, tip_x, tip_y, end_x, end_y, radius * 2, rgb);
+        paint_ellipse(g, box(end_x - radius, end_y - radius, radius * 2, radius * 2), rgb, 1);
+    }
+    paint_ellipse(g, box(tip_x - radius, tip_y - radius, radius * 2, radius * 2), rgb, 1);
+}
+
 void paint_triangle(Graphics *graphics, const D2D1_POINT_2F points[3], unsigned rgb)
 {
     ID2D1PathGeometry *shape = NULL;

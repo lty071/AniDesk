@@ -174,8 +174,7 @@ static ReminderHit hit_at(ReminderWindow *reminder, float width, float height, f
         if (!contains(row, x, y)) continue;
         size_t links = reminder->data.cards[i].work->link_count;
         if (links > 1 && contains(menu_rect(row), x, y)) return (ReminderHit){REMINDER_MENU, i};
-        if (links) return (ReminderHit){REMINDER_PLAY, i};
-        break;
+        return (ReminderHit){REMINDER_PLAY, i};
     }
     return (ReminderHit){0};
 }
@@ -198,7 +197,7 @@ static void paint_card(ReminderWindow *reminder, Graphics *g, const Palette *p, 
     bool cinema = reminder->appearance.style == REMINDER_CINEMA;
     bool hot = !reminder->scroll_since && contains(row, reminder->mouse_x, reminder->mouse_y);
     bool more = work->link_count > 1;
-    if (!plain || hot) paint_rounded(g, row, plain ? 8 : 12, hot && work->link_count ? p->alternate : p->surface, p->surface, 0);
+    if (!plain || hot) paint_rounded(g, row, plain ? 8 : 12, hot ? p->alternate : p->surface, p->surface, 0);
     if (plain) paint_fill(g, box(row.left + 52, row.bottom - 1, width_of(row) - 52, 1), p->base);
     float center = (row.top + row.bottom) / 2;
     float radius = cinema ? 8 : 6;
@@ -217,16 +216,13 @@ static void paint_card(ReminderWindow *reminder, Graphics *g, const Palette *p, 
     paint_text(g, box(x, center - 4, text_width, 19), detail, p->text, 12, 0);
     paint_text(g, box(x, center + 15, text_width, 19), item->estimated ? L"预计 · bangumi-data" : item->aired ? L"计划时间已到" : L"等待放送",
         p->muted, 12, 0);
-    bool available = work->link_count > 0;
-    unsigned fill = available && cinema ? p->primary : p->soft;
-    unsigned text_color = available ? cinema ? p->primary_text : p->primary : p->muted;
-    if (!plain || hot || !available) paint_rounded(g, play, 15, fill, fill, 0);
-    if (available) {
-        float left = play.left + 10;
-        const D2D1_POINT_2F triangle[] = {{left, center - 4}, {left + 6, center}, {left, center + 4}};
-        paint_triangle(g, triangle, text_color);
-        paint_text(g, box(play.left + 19, play.top, 35, height_of(play)), L"播放", text_color, 12, TEXT_CENTER | TEXT_BOLD);
-    } else paint_text(g, play, L"未设地址", text_color, 12, TEXT_CENTER);
+    unsigned fill = cinema ? p->primary : p->soft;
+    unsigned text_color = cinema ? p->primary_text : p->primary;
+    if (!plain || hot) paint_rounded(g, play, 15, fill, fill, 0);
+    float left = play.left + 10;
+    const D2D1_POINT_2F triangle[] = {{left, center - 4}, {left + 6, center}, {left, center + 4}};
+    paint_triangle(g, triangle, text_color);
+    paint_text(g, box(play.left + 19, play.top, 35, height_of(play)), L"播放", text_color, 12, TEXT_CENTER | TEXT_BOLD);
     if (more) {
         Rect menu = menu_rect(row);
         if (contains(menu, reminder->mouse_x, reminder->mouse_y)) paint_rounded(g, menu, 8, p->soft, p->soft, 0);
@@ -538,12 +534,13 @@ static void track_pointer(ReminderWindow *reminder)
     }
 }
 
-static void invoke_link(ReminderWindow *reminder, const FollowedWork *work, size_t link, int episode)
+static void invoke_link(ReminderWindow *reminder, const FollowedWork *work, size_t link, int episode, bool selected_link)
 {
-    if (link >= work->link_count) return;
     if (reminder->sample) reminder->notice = L"样板中的播放按钮用于演示";
-    else if (reminder->open && reminder->open(reminder->context, work, work->links[link].url, episode)) hide_window(reminder);
-    else reminder->notice = L"无法打开播放地址，请检查默认浏览器设置";
+    else if (reminder->open) {
+        const wchar_t *url = link < work->link_count ? work->links[link].url : NULL;
+        reminder->open(reminder->context, work, url, episode, selected_link);
+    }
     InvalidateRect(reminder->window, NULL, FALSE);
 }
 
@@ -563,7 +560,7 @@ static void choose_link(ReminderWindow *reminder, const FollowedWork *work, POIN
     DestroyMenu(menu);
     reminder->menu_open = false;
     reminder->hide_after = GetTickCount64() + 600;
-    if (reminder->enabled && selected) invoke_link(reminder, work, selected - 1, episode);
+    if (reminder->enabled && selected) invoke_link(reminder, work, selected - 1, episode, true);
 }
 
 static LRESULT CALLBACK reminder_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -664,7 +661,7 @@ static LRESULT CALLBACK reminder_proc(HWND window, UINT message, WPARAM wparam, 
                 if (hit.action == REMINDER_HIDE) hide_window(reminder);
                 else if (hit.index < reminder->data.count) {
                     const ReminderCard *card = &reminder->data.cards[hit.index];
-                    if (hit.action == REMINDER_PLAY) invoke_link(reminder, card->work, 0, card->airing->episode);
+                    if (hit.action == REMINDER_PLAY) invoke_link(reminder, card->work, 0, card->airing->episode, false);
                     else {
                         POINT anchor = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
                         ClientToScreen(window, &anchor);
@@ -772,6 +769,14 @@ void reminder_window_refresh(ReminderWindow *reminder, bool covers_changed)
     if (covers_changed) graphics_drop_images(&reminder->graphics);
     else reminder->dirty = true;
     if (IsWindowVisible(reminder->window)) InvalidateRect(reminder->window, NULL, FALSE);
+}
+
+void reminder_window_playback_result(ReminderWindow *reminder, bool opened, const wchar_t *notice)
+{
+    if (!reminder) return;
+    reminder->notice = opened ? NULL : notice;
+    if (opened) hide_window(reminder);
+    else InvalidateRect(reminder->window, NULL, FALSE);
 }
 
 void reminder_window_theme(ReminderWindow *reminder, Theme theme)

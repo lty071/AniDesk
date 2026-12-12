@@ -17,6 +17,27 @@
 #include "dialog_ids.h"
 #pragma code_page(65001)
 
+1 VERSIONINFO
+FILEVERSION 0,1,1,0
+PRODUCTVERSION 0,1,1,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "AniDesk 追番助手"
+            VALUE "FileVersion", "0.1.1.0"
+            VALUE "ProductName", "AniDesk"
+            VALUE "ProductVersion", "0.1.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END
 
 DIALOG_FORM DIALOGEX 0, 0, 338, 169
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
@@ -93,7 +114,7 @@ DIALOG_NOTE DIALOGEX 0, 0, 672, 425
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX
 FONT 9, "Microsoft YaHei UI"
 BEGIN
-    PUSHBUTTON "‹ 返回仓库", IDCANCEL, 12, 10, 67, 20
+    PUSHBUTTON "返回仓库", IDCANCEL, 12, 10, 67, 20
     LTEXT "AniDesk / 观后感", FORM_INSTRUCTIONS, 87, 12, 169, 17
     LTEXT "字号", NOTE_FONT_LABEL, 416, 12, 35, 17
     EDITTEXT NOTE_FONT, 453, 10, 43, 20, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP

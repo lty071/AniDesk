@@ -1,6 +1,7 @@
 build/
 /data/
 /data-c/
+data-location.txt
 /browser-extension-c/
 *.token
 *.nupkg
