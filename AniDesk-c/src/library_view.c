@@ -265,7 +265,7 @@ static void poster(FollowingPage *page, Graphics *g, Rect area, Rect clip, Libra
         if (item->episode > 0) swprintf(meta, ARRAYSIZE(meta), L"已看至第 %d 集", item->episode);
         else wcscpy(meta, L"尚未开始");
         short_text(*item->original ? item->original : L"按自己的节奏观看", desc, ARRAYSIZE(desc));
-        action = L"继续观看 / 管理进度";
+        action = L"内置播放";
     } else {
         swprintf(meta, ARRAYSIZE(meta), L"看完 %.10ls", *item->finished ? item->finished : L"日期未填写");
         short_text(*item->note ? item->note : L"还没有写下感想", desc, ARRAYSIZE(desc));
@@ -452,16 +452,17 @@ static void season_detail(FollowingPage *page, Graphics *g, Rect inner, Rect cli
     float x = inner.left, y = inner.top, w = width_of(inner);
     poster_picture(g, p, box(x, y, w, 150), item);
     paint_text(g, box(x, y + 160, w, 46), item ? item->title : L"选择一部作品", p->text, 22, TEXT_BOLD | TEXT_WRAP);
+    button(page, g, box(x, y + 210, w, 36), clip, L"内置播放", item ? ACTION_LIBRARY_OPEN_LINK : ACTION_NONE, 0, item != NULL, false);
     if (item) {
         wchar_t meta[440], weekday[32], summary[401];
         weekday_text(page, item, weekday);
         swprintf(meta, ARRAYSIZE(meta), L"原名  %.230ls\n\n首播  %.10ls\n\n每周播出  %ls\n\n状态  %ls",
             *item->original ? item->original : L"暂无", *item->start ? item->start : L"未知", weekday, status_text(item));
         short_text(item->summary, summary, ARRAYSIZE(summary));
-        paint_text(g, box(x, y + 213, w, 147), meta, p->muted, 13, TEXT_TOP | TEXT_WRAP);
-        paint_text(g, box(x, y + 360, w, 147), *summary ? summary : L"暂无作品简介。", p->muted, 13, TEXT_TOP | TEXT_WRAP);
+        paint_text(g, box(x, y + 254, w, 147), meta, p->muted, 13, TEXT_TOP | TEXT_WRAP);
+        paint_text(g, box(x, y + 402, w, inner.bottom - y - 445), *summary ? summary : L"暂无作品简介。", p->muted, 13, TEXT_TOP | TEXT_WRAP);
     } else {
-        paint_text(g, box(x, y + 213, w, 44), L"点击海报查看作品信息。", p->muted, 13, TEXT_TOP | TEXT_WRAP);
+        paint_text(g, box(x, y + 254, w, 44), L"点击海报查看作品信息。", p->muted, 13, TEXT_TOP | TEXT_WRAP);
     }
     button(page, g, box(x, inner.bottom - 36, w, 36), clip, item && item->followed ? L"取消追更" : L"开始追更",
            item ? ACTION_LIBRARY_TOGGLE_FOLLOW : ACTION_NONE, 0, item && !item->followed, false);
@@ -476,25 +477,25 @@ static void backlog_detail(FollowingPage *page, Graphics *g, Rect inner, Rect cl
     bool resume = item && item->resume && *item->resume;
     poster_picture(g, p, box(x, y, w, 150), item);
     paint_text(g, box(x, y + 155, w, 28), item ? item->title : L"选择一部作品", p->text, 16, TEXT_BOLD);
-    paint_text(g, box(x, y + 185, w, 25), L"已看至", p->text, 14, TEXT_BOLD);
-    edit_field(page, g, box(x, y + 215, w, 37), clip, FIELD_PROGRESS, library->progress, L"尚未开始", item != NULL, true);
+    button(page, g, box(x, y + 187, w - 79, 36), clip, L"内置播放",
+           item ? ACTION_LIBRARY_OPEN_LINK : ACTION_NONE, 0, item != NULL, false);
+    button(page, g, box(x + w - 72, y + 187, 72, 36), clip, L"更多", item ? ACTION_LIBRARY_LINKS : ACTION_NONE, 0, false, false);
+    if (item) paint_text(g, box(x, y + 227, w, 24), first ? first->name : L"播放时从 AGE 查找片源", p->muted, 13, 0);
+    paint_text(g, box(x, y + 263, w, 25), L"已看至", p->text, 14, TEXT_BOLD);
+    edit_field(page, g, box(x, y + 290, w, 37), clip, FIELD_PROGRESS, library->progress, L"尚未开始", item != NULL, true);
     float half = (w - 8) / 2;
-    button(page, g, box(x, y + 262, half, 37), clip, L"保存进度", item ? ACTION_LIBRARY_PROGRESS : ACTION_NONE, 0, false, false);
-    button(page, g, box(x + half + 8, y + 262, half, 37), clip, L"看完下一集 +1",
+    button(page, g, box(x, y + 335, half, 37), clip, L"保存进度", item ? ACTION_LIBRARY_PROGRESS : ACTION_NONE, 0, false, false);
+    button(page, g, box(x + half + 8, y + 335, half, 37), clip, L"看完下一集 +1",
            item ? ACTION_LIBRARY_NEXT_EPISODE : ACTION_NONE, 0, item != NULL, false);
-    paint_text(g, box(x, y + 305, w, 38), L"0 表示尚未开始。进度可随时向前或向后调整。", p->muted, 13, TEXT_WRAP);
+    paint_text(g, box(x, y + 378, w, 38), L"0 表示尚未开始。进度可随时向前或向后调整。", p->muted, 13, TEXT_WRAP);
     wchar_t status[100] = L"尚无观看记录";
     if (resume) {
         if (item->complete) swprintf(status, ARRAYSIZE(status), L"上次观看第 %d 集 · 已看完", item->resume_episode);
         else swprintf(status, ARRAYSIZE(status), L"上次观看第 %d 集 · 看到 %02d:%02d · 未标记看完",
                       item->resume_episode, item->seconds / 60, item->seconds % 60);
     }
-    paint_text(g, box(x, y + 346, w, 32), status, p->muted, 13, TEXT_WRAP);
-    button(page, g, box(x, y + 383, w, 36), clip, L"继续上次观看", resume ? ACTION_LIBRARY_RESUME : ACTION_NONE, 0, false, false);
-    paint_text(g, box(x, y + 428, w, 22), L"播放地址", p->text, 14, TEXT_BOLD);
-    paint_text(g, box(x, y + 452, w, 24), first ? first->name : L"尚未添加地址", p->muted, 13, 0);
-    button(page, g, box(x, y + 483, w - 65, 36), clip, L"播放", first ? ACTION_LIBRARY_OPEN_LINK : ACTION_NONE, 0, first != NULL, false);
-    button(page, g, box(x + w - 58, y + 483, 58, 36), clip, L"更多 ⌄", item ? ACTION_LIBRARY_LINKS : ACTION_NONE, 0, false, false);
+    paint_text(g, box(x, y + 418, w, 32), status, p->muted, 13, TEXT_WRAP);
+    if (resume) button(page, g, box(x, y + 455, w, 36), clip, L"继续上次观看", ACTION_LIBRARY_RESUME, 0, false, false);
     float last = inner.bottom - 36;
     button(page, g, box(x, last - 78, w, 36), clip, L"已看完，移入已看仓库", item ? ACTION_LIBRARY_FINISH : ACTION_NONE, 0, false, false);
     paint_text(g, box(x, last - 38, w, 30), L"由你确认看完，再记录评分和感想。", p->muted, 12, TEXT_WRAP);

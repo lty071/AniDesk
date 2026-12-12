@@ -16,7 +16,7 @@ bool dialog_file(HWND window, bool save, const wchar_t *filter, const wchar_t *e
                  wchar_t *path, DWORD capacity);
 void dialog_trim(wchar_t *text);
 bool dialog_manual_work(HWND parent, Theme theme, LibraryKind kind, const wchar_t *database);
-bool dialog_search_work(HWND parent, Theme theme, LibraryKind kind, const wchar_t *database, LibraryItem *added);
+bool dialog_search_work(HWND parent, Theme theme, LibraryKind kind, const wchar_t *database);
 bool dialog_link_form(HWND parent, Theme theme, const wchar_t *database, const wchar_t *id, bool first);
 bool dialog_select_link(HWND parent, Theme theme, const wchar_t *title, const LibraryLinks *links, size_t *selected);
 bool dialog_choose_date(HWND parent, Theme theme, const wchar_t *current, wchar_t date[16]);

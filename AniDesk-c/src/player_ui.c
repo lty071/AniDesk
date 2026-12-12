@@ -143,7 +143,15 @@ static void button_face(const PlayerUi *ui, Graphics *g, PlayerAction action, un
     bool hot = enabled && (action == ui->hover || action == ui->pressed);
     unsigned fill = strong ? (hot ? 0xd2f1f3 : accent) : hot ? 0x273345 : 0x192230;
     paint_rounded(g, r, 8, fill, focus ? accent : strong ? fill : border, focus ? 2 : 1);
-    if (text) paint_text(g, r, text, strong ? background : enabled ? light : 0x6b788a, 13, TEXT_CENTER | TEXT_BOLD);
+    unsigned ink = strong ? background : enabled ? light : 0x6b788a;
+    if (action == PLAYER_EPISODES_BACK || action == PLAYER_EPISODES_FORWARD) {
+        paint_chevron(g, r, action == PLAYER_EPISODES_BACK ? CHEVRON_LEFT : CHEVRON_RIGHT, 10, ink);
+    } else if (action == PLAYER_EPISODES) {
+        paint_chevron(g, box(r.right - 28, r.top, 20, r.bottom - r.top),
+                      ui->episodes_open ? CHEVRON_UP : CHEVRON_DOWN, 10, ink);
+        r.right -= 20;
+    }
+    if (text) paint_text(g, r, text, ink, 13, TEXT_CENTER | TEXT_BOLD);
 }
 
 static void control_icon(const PlayerUi *ui, Graphics *g, PlayerAction action, unsigned accent)
@@ -260,8 +268,8 @@ static void render_episodes(const PlayerUi *ui, Graphics *g, unsigned accent)
     if (ui->episode_count > ui->episode_page_size) {
         int pages = (ui->episode_count + ui->episode_page_size - 1) / ui->episode_page_size;
         swprintf(caption, ARRAYSIZE(caption), L"%d / %d", ui->episode_start / ui->episode_page_size + 1, pages);
-        button_face(ui, g, PLAYER_EPISODES_BACK, accent, L"‹");
-        button_face(ui, g, PLAYER_EPISODES_FORWARD, accent, L"›");
+        button_face(ui, g, PLAYER_EPISODES_BACK, accent, NULL);
+        button_face(ui, g, PLAYER_EPISODES_FORWARD, accent, NULL);
         paint_text(g, box(pane.left + 53, pane.bottom - 38, pane.right - pane.left - 106, 27),
                    caption, muted_text, 12, TEXT_CENTER);
     }
@@ -282,7 +290,7 @@ void player_ui_render(PlayerUi *ui, Graphics *g, float width, float height)
     paint_text(g, box(64, 33, text_width, 23), ui->status, muted_text, 12, 0);
     control_icon(ui, g, PLAYER_BACK, accent);
     wchar_t episode[30] = L"选集";
-    if (ui->episode) swprintf(episode, ARRAYSIZE(episode), L"第 %d 集  ▾", ui->episode);
+    if (ui->episode) swprintf(episode, ARRAYSIZE(episode), L"第 %d 集", ui->episode);
     button_face(ui, g, PLAYER_EPISODES, accent, episode);
     button_face(ui, g, PLAYER_PAGE, accent, ui->page ? L"回到播放器" : L"原网页");
     button_face(ui, g, PLAYER_EXTERNAL, accent, width < 660 ? L"浏览器" : L"浏览器打开");

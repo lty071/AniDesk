@@ -156,7 +156,7 @@ static INT_PTR CALLBACK form_proc(HWND window, UINT message, WPARAM wparam, LPAR
     }
     if (LOWORD(wparam) == FORM_BROWSE && form->mode == FORM_BROWSER) {
         if ((INT_PTR)ShellExecuteW(window, L"open", form->extension, NULL, NULL, SW_SHOWNORMAL) <= 32)
-            MessageBoxW(window, L"找不到 C 版扩展目录，请检查 build\\browser-extension-c。", L"连接浏览器", MB_OK | MB_ICONWARNING);
+            MessageBoxW(window, L"找不到 C 版扩展目录，请检查程序旁的 browser-extension-c。", L"连接浏览器", MB_OK | MB_ICONWARNING);
         return TRUE;
     }
     if (LOWORD(wparam) != IDOK) return FALSE;
@@ -217,7 +217,6 @@ typedef struct {
     bool closing, remote, local;
     wchar_t query[160];
     LibraryItems results, incoming;
-    LibraryItem *added;
 } SearchDialog;
 
 static const UINT search_finished = WM_APP + 30;
@@ -287,11 +286,8 @@ static void search_add(SearchDialog *dialog)
     LibraryEdit edit = {.id = item->id, .remote = dialog->remote ? item : NULL, .date = today};
     LibraryResult result = library_write(dialog->database,
         dialog->kind == LIBRARY_BACKLOG ? WORK_ADD_BACKLOG : WORK_ADD_ARCHIVE, &edit);
-    if (result == LIBRARY_OK) {
-        *dialog->added = *item;
-        *item = (LibraryItem){0};
-        EndDialog(dialog->window, IDOK);
-    } else MessageBoxW(dialog->window, library_result_text(result), L"无法添加作品", MB_OK | MB_ICONWARNING);
+    if (result == LIBRARY_OK) EndDialog(dialog->window, IDOK);
+    else MessageBoxW(dialog->window, library_result_text(result), L"无法添加作品", MB_OK | MB_ICONWARNING);
 }
 
 static INT_PTR CALLBACK search_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -360,9 +356,9 @@ static INT_PTR CALLBACK search_proc(HWND window, UINT message, WPARAM wparam, LP
     return dialog_color(&dialog->colors, message, wparam);
 }
 
-bool dialog_search_work(HWND parent, Theme theme, LibraryKind kind, const wchar_t *database, LibraryItem *added)
+bool dialog_search_work(HWND parent, Theme theme, LibraryKind kind, const wchar_t *database)
 {
-    SearchDialog dialog = {.kind = kind, .database = database, .added = added};
+    SearchDialog dialog = {.kind = kind, .database = database};
     dialog_colors_open(&dialog.colors, theme);
     INT_PTR result = DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(DIALOG_SEARCH), parent, search_proc, (LPARAM)&dialog);
     library_free_items(&dialog.results);

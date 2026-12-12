@@ -7,6 +7,8 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
 #include <windowsx.h>
 
 #include "following_page.h"
@@ -19,7 +21,14 @@
 #include "player_ui.h"
 #include "reminder_window.h"
 #include "storage.h"
+#include "data_location.h"
 #include "sync.h"
+
+#ifdef ANIDESK_INSTALLER_FIXTURE
+#define INSTALLED_MUTEX L"Local\\AniDesk.C.SetupFixture"
+#else
+#define INSTALLED_MUTEX L"Local\\AniDesk.C.Installed"
+#endif
 
 enum {
     APP_ICON = 100,
@@ -36,12 +45,13 @@ enum {
     JOB_COVER_READY = WM_APP + 5,
     BROWSER_CHANGED = WM_APP + 6,
     AGE_DONE = WM_APP + 7,
+    SAVED_COVERS_DONE = WM_APP + 8,
     LIBRARY_INPUT = 350
 };
 
 static const wchar_t app_name[] = L"AniDesk C 版";
 
-typedef enum { JOB_SYNC, JOB_IMPORT, JOB_EXPORT, JOB_CATALOG, JOB_COVER } JobOperation;
+typedef enum { JOB_SYNC, JOB_IMPORT, JOB_EXPORT, JOB_CATALOG } JobOperation;
 
 typedef struct {
     HWND window;
@@ -61,9 +71,16 @@ typedef struct AgeJob {
     HWND window;
     const wchar_t *database;
     wchar_t *id;
+    AgeMatchMode mode;
     volatile LONG cancel;
     AgeBindResult result;
 } AgeJob;
+
+typedef struct {
+    wchar_t *id, *title;
+    int episode;
+    bool from_reminder;
+} PlayRequest;
 
 typedef struct {
     HWND window;
@@ -72,6 +89,11 @@ typedef struct {
     wchar_t data[32768];
     wchar_t database[32768];
     wchar_t preferences[32768];
+#ifdef ANIDESK_INSTALLED
+    DataLocation location;
+    wchar_t migrate_to[MAX_PATH];
+    HANDLE data_lock;
+#endif
     NOTIFYICONDATAW icon;
     bool in_tray;
     bool version_four;
@@ -81,6 +103,10 @@ typedef struct {
     HANDLE job_thread;
     AgeJob *age_job, *age_queue, *age_tail;
     HANDLE age_thread;
+    HANDLE cover_thread;
+    unsigned cover_active, cover_pending;
+    volatile LONG cover_cancel;
+    PlayRequest play_request;
     bool exiting;
     bool catalog_started, catalog_due;
     wchar_t *sync_due;
@@ -98,13 +124,24 @@ typedef struct {
     wchar_t job_status[200];
 } App;
 
-static bool portable_paths(App *app)
+static bool beside_exe(wchar_t *path, DWORD capacity, const wchar_t *name)
 {
-    DWORD length = GetModuleFileNameW(NULL, app->data, ARRAYSIZE(app->data));
-    if (!length || length >= ARRAYSIZE(app->data)) return false;
-    wchar_t *leaf = wcsrchr(app->data, L'\\');
-    if (!leaf || (size_t)(leaf - app->data) + 24 >= ARRAYSIZE(app->data)) return false;
-    wcscpy(leaf, L"\\data-c");
+    DWORD length = GetModuleFileNameW(NULL, path, capacity);
+    if (!length || length >= capacity) return false;
+    wchar_t *leaf = wcsrchr(path, L'\\');
+    if (!leaf || (size_t)(leaf + 1 - path) + wcslen(name) >= capacity) return false;
+    wcscpy(leaf + 1, name);
+    return true;
+}
+
+static bool app_paths(App *app)
+{
+#ifdef ANIDESK_INSTALLED
+    if (!location_read(&app->location, app->data, true)) return false;
+    if (!*app->data) wcscpy(app->data, app->location.standard);
+#else
+    if (!beside_exe(app->data, ARRAYSIZE(app->data) - 24, L"data-c")) return false;
+#endif
     swprintf(app->database, ARRAYSIZE(app->database), L"%ls\\anidesk.db", app->data);
     swprintf(app->preferences, ARRAYSIZE(app->preferences), L"%ls\\settings.ini", app->data);
     return true;
@@ -167,7 +204,9 @@ static void sync_message(SyncReport report, wchar_t *message, size_t capacity)
 }
 
 typedef struct {
-    Job *job;
+    HWND window;
+    const wchar_t *directory;
+    volatile LONG *cancel;
     const LibraryItems *items;
     volatile LONG index, covers;
 } CoverBatch;
@@ -175,19 +214,93 @@ typedef struct {
 static DWORD WINAPI cache_covers(void *argument)
 {
     CoverBatch *batch = argument;
-    Job *job = batch->job;
     Catalog catalog;
-    catalog_open(&catalog, &job->cancel);
-    while (!http_cancelled(&job->cancel)) {
+    catalog_open(&catalog, batch->cancel);
+    while (!http_cancelled(batch->cancel)) {
         size_t index = (size_t)InterlockedIncrement(&batch->index);
         if (index >= batch->items->count) break;
         const LibraryItem *item = &batch->items->items[index];
-        if (catalog_cover(&catalog, job->directory, item->cover_url, item->cover_key)) {
-            if (InterlockedIncrement(&batch->covers) % 6 == 1) PostMessageW(job->window, JOB_COVER_READY, 0, 0);
+        if (catalog_cover(&catalog, batch->directory, item->cover_url, item->cover_key)) {
+            if (InterlockedIncrement(&batch->covers) % 6 == 1) PostMessageW(batch->window, JOB_COVER_READY, 0, 0);
         }
     }
     catalog_close(&catalog);
     return 0;
+}
+
+static LONG fill_covers(HWND window, const wchar_t *directory, volatile LONG *cancel, const LibraryItems *items)
+{
+    if (!items->count || http_cancelled(cancel)) return 0;
+    CoverBatch batch = {.window = window, .directory = directory, .cancel = cancel, .items = items, .index = -1};
+    HANDLE workers[3];
+    DWORD count = 0;
+    for (size_t i = 0; i < ARRAYSIZE(workers) && i + 1 < items->count; ++i) {
+        HANDLE thread = CreateThread(NULL, 0, cache_covers, &batch, 0, NULL);
+        if (thread) workers[count++] = thread;
+    }
+    cache_covers(&batch);
+    if (count) {
+        WaitForMultipleObjects(count, workers, TRUE, INFINITE);
+        for (DWORD i = 0; i < count; ++i) CloseHandle(workers[i]);
+    }
+    return batch.covers;
+}
+
+static DWORD WINAPI cache_saved_covers(void *argument)
+{
+    App *app = argument;
+    LibraryItems items = {0};
+    LONG covers = 0;
+    if (catalog_saved_covers(app->database, app->cover_active, &items))
+        covers = fill_covers(app->window, app->data, &app->cover_cancel, &items);
+    library_free_items(&items);
+    PostMessageW(app->window, SAVED_COVERS_DONE, (WPARAM)covers, 0);
+    return 0;
+}
+
+static void start_saved_covers(App *app)
+{
+    if (app->exiting || app->cover_thread || !app->cover_pending) return;
+    app->cover_active = app->cover_pending;
+    InterlockedExchange(&app->cover_cancel, 0);
+    app->cover_thread = CreateThread(NULL, 0, cache_saved_covers, app, 0, NULL);
+    if (app->cover_thread) app->cover_pending = 0;
+}
+
+static void queue_saved_covers(App *app, PageSection section)
+{
+    if (app->page.sample || app->exiting) return;
+    if (section == PAGE_FOLLOWING) app->cover_pending |= COVERS_FOLLOWING;
+    else if (section == PAGE_BACKLOG) app->cover_pending |= COVERS_BACKLOG;
+    else if (section == PAGE_ARCHIVE) app->cover_pending |= COVERS_ARCHIVE;
+    else return;
+    start_saved_covers(app);
+}
+
+static bool jobs_running(const App *app)
+{
+    return app->job || app->age_job || app->cover_thread;
+}
+
+static void repaint_covers(App *app)
+{
+    graphics_drop_images(&app->graphics);
+    reminder_window_refresh(app->reminder, true);
+    refresh_window(app);
+}
+
+static void finish_saved_covers(App *app, bool wrote_covers)
+{
+    if (!app->cover_thread) return;
+    WaitForSingleObject(app->cover_thread, INFINITE);
+    CloseHandle(app->cover_thread);
+    app->cover_thread = NULL;
+    if (app->exiting) {
+        if (!jobs_running(app)) DestroyWindow(app->window);
+        return;
+    }
+    if (wrote_covers) repaint_covers(app);
+    start_saved_covers(app);
 }
 
 static void refresh_catalog(Job *job)
@@ -201,17 +314,7 @@ static void refresh_catalog(Job *job)
         swprintf(job->message, ARRAYSIZE(job->message), L"%d 年%ls目录已更新 · Bangumi 返回 %zu 部作品",
                  job->year, quarter_label(job->quarter), items.count);
         PostMessageW(job->window, JOB_CATALOG_READY, 0, 0);
-        CoverBatch batch = {.job = job, .items = &items, .index = -1};
-        HANDLE workers[4];
-        DWORD count = 0;
-        for (size_t i = 0; i < ARRAYSIZE(workers) && i < items.count; ++i) {
-            HANDLE thread = CreateThread(NULL, 0, cache_covers, &batch, 0, NULL);
-            if (thread) workers[count++] = thread;
-        }
-        if (count) {
-            WaitForMultipleObjects(count, workers, TRUE, INFINITE);
-            for (DWORD i = 0; i < count; ++i) CloseHandle(workers[i]);
-        } else cache_covers(&batch);
+        fill_covers(job->window, job->directory, &job->cancel, &items);
     } else wcscpy(job->message, fetched ? L"目录未更新，继续使用本地缓存" : L"Bangumi 目录刷新失败，继续显示本地缓存");
     library_free_items(&items);
 }
@@ -223,17 +326,7 @@ static DWORD WINAPI run_job(void *argument)
         sync_message(sync_schedule_for(job->database, *job->file ? job->file : NULL, NULL, NULL, &job->cancel),
                      job->message, ARRAYSIZE(job->message));
     } else if (job->operation == JOB_CATALOG) refresh_catalog(job);
-    else if (job->operation == JOB_COVER) {
-        Catalog catalog;
-        wchar_t key[72] = L"";
-        char *url = storage_utf8(job->file);
-        storage_cover_name(url, key);
-        free(url);
-        catalog_open(&catalog, &job->cancel);
-        catalog_cover(&catalog, job->directory, job->file, key);
-        catalog_close(&catalog);
-        wcscpy(job->message, L"作品已添加到 C 版");
-    } else {
+    else {
         BackupResult result;
         if (job->operation == JOB_IMPORT) backup_import(job->database, job->directory, job->file, &result);
         else backup_export(job->database, job->file, job->kind, &result);
@@ -264,11 +357,10 @@ static bool start_job(App *app, JobOperation operation, BackupKind kind, const w
         app->page.notice = L"无法启动后台操作";
         return false;
     }
-    app->page.busy = operation != JOB_CATALOG && operation != JOB_COVER;
+    app->page.busy = operation != JOB_CATALOG;
     app->page.notice = operation == JOB_SYNC ? L"正在后台同步日程，现有记录仍可查看" :
                        operation == JOB_IMPORT ? L"正在校验并导入备份" :
-                       operation == JOB_EXPORT ? L"正在导出备份" :
-                       operation == JOB_CATALOG ? L"正在刷新 Bangumi 季度目录" : L"作品已添加，正在缓存封面";
+                       operation == JOB_EXPORT ? L"正在导出备份" : L"正在刷新 Bangumi 季度目录";
     return true;
 }
 
@@ -299,10 +391,34 @@ static void free_age_job(AgeJob *job)
     free(job);
 }
 
+static void clear_play_request(App *app)
+{
+    free(app->play_request.id);
+    free(app->play_request.title);
+    app->play_request = (PlayRequest){0};
+}
+
+static bool pending_play_for(const App *app, const wchar_t *id)
+{
+    return app->play_request.id && wcscmp(app->play_request.id, id) == 0;
+}
+
+static void cancel_pending_play(App *app)
+{
+    if (app->play_request.from_reminder) reminder_window_playback_result(app->reminder, false, NULL);
+    clear_play_request(app);
+}
+
+static void finish_play_request(App *app, bool opened)
+{
+    if (app->play_request.from_reminder) reminder_window_playback_result(app->reminder, opened, app->page.notice);
+    clear_play_request(app);
+}
+
 static DWORD WINAPI run_age_job(void *argument)
 {
     AgeJob *job = argument;
-    job->result = age_bind_following(job->database, job->id, NULL, NULL, &job->cancel);
+    job->result = age_bind(job->database, job->id, job->mode, NULL, NULL, &job->cancel);
     PostMessageW(job->window, AGE_DONE, 0, 0);
     return 0;
 }
@@ -316,34 +432,43 @@ static void start_age_job(App *app)
         app->age_thread = CreateThread(NULL, 0, run_age_job, job, 0, NULL);
         if (app->age_thread) app->age_job = job;
         else {
-            free_age_job(job);
             app->page.notice = L"暂时无法启动 AGE 地址查找";
+            if (pending_play_for(app, job->id)) finish_play_request(app, false);
+            free_age_job(job);
         }
     }
 }
 
-static void queue_age_binding(App *app, const wchar_t *id)
+static bool queue_age_binding(App *app, const wchar_t *id, AgeMatchMode mode)
 {
-    if (app->page.sample || app->exiting || !id) return;
-    if (app->age_job && wcscmp(app->age_job->id, id) == 0 && !http_cancelled(&app->age_job->cancel)) return;
+    if (app->page.sample || app->exiting || !id) return false;
+    if (app->age_job && wcscmp(app->age_job->id, id) == 0 && !http_cancelled(&app->age_job->cancel)) return true;
     for (AgeJob *item = app->age_queue; item; item = item->next) {
-        if (wcscmp(item->id, id) == 0) return;
+        if (wcscmp(item->id, id) != 0) continue;
+        if (mode == AGE_MATCH_ON_DEMAND) item->mode = mode;
+        return true;
     }
     AgeJob *job = calloc(1, sizeof *job);
-    if (!job) { app->page.notice = L"暂时无法启动 AGE 地址查找"; return; }
-    job->id = _wcsdup(id);
-    if (!job->id) { free_age_job(job); app->page.notice = L"暂时无法启动 AGE 地址查找"; return; }
+    if (job) job->id = _wcsdup(id);
+    if (!job || !job->id) {
+        free(job);
+        app->page.notice = L"暂时无法启动 AGE 地址查找";
+        return false;
+    }
     job->window = app->window;
     job->database = app->database;
+    job->mode = mode;
     if (app->age_tail) app->age_tail->next = job;
     else app->age_queue = job;
     app->age_tail = job;
     app->page.notice = L"正在后台匹配 AGE 播放地址";
     start_age_job(app);
+    return app->age_job != NULL;
 }
 
 static void cancel_age_binding(App *app, const wchar_t *id)
 {
+    if (pending_play_for(app, id)) cancel_pending_play(app);
     if (app->age_job && wcscmp(app->age_job->id, id) == 0) InterlockedExchange(&app->age_job->cancel, 1);
     AgeJob *previous = NULL;
     for (AgeJob *job = app->age_queue; job; job = job->next) {
@@ -359,32 +484,6 @@ static void cancel_age_binding(App *app, const wchar_t *id)
     }
 }
 
-static void finish_age_job(App *app)
-{
-    if (!app->age_job) return;
-    WaitForSingleObject(app->age_thread, INFINITE);
-    CloseHandle(app->age_thread);
-    app->age_thread = NULL;
-    AgeBindResult result = http_cancelled(&app->age_job->cancel) ? AGE_CANCELLED : app->age_job->result;
-    free_age_job(app->age_job);
-    app->age_job = NULL;
-    if (app->exiting) {
-        if (!app->job) DestroyWindow(app->window);
-        return;
-    }
-    switch (result) {
-    case AGE_BOUND: app->page.notice = L"已绑定 AGE 默认播放地址"; refresh_data(app, false); break;
-    case AGE_ALREADY_CONFIGURED: app->page.notice = L"正在使用已保存的播放地址"; break;
-    case AGE_NOT_FOUND: app->page.notice = L"AGE 暂未找到可确认的作品，可在播放地址管理中重试"; break;
-    case AGE_AMBIGUOUS: app->page.notice = L"AGE 有多个同名结果，可在播放地址管理中手动选择地址"; break;
-    case AGE_UNAVAILABLE: app->page.notice = L"暂时无法连接 AGE，可在播放地址管理中重试"; break;
-    case AGE_STORAGE_ERROR: app->page.notice = L"暂时无法保存 AGE 播放地址"; break;
-    default: break;
-    }
-    start_age_job(app);
-    refresh_window(app);
-}
-
 static void finish_job(App *app)
 {
     if (!app->job) return;
@@ -397,7 +496,7 @@ static void finish_job(App *app)
     free(app->job);
     app->job = NULL;
     app->page.busy = false;
-    if (app->exiting) { if (!app->age_job) DestroyWindow(app->window); return; }
+    if (app->exiting) { if (!jobs_running(app)) DestroyWindow(app->window); return; }
     app->page.notice = stale_catalog ? NULL : app->job_status;
     refresh_data(app, false);
     if (app->sync_due || app->sync_everything) {
@@ -412,9 +511,10 @@ static void request_exit(App *app)
 {
     app->exiting = true;
     reminder_window_enable(app->reminder, false);
-    if (!app->job && !app->age_job) { DestroyWindow(app->window); return; }
+    if (!jobs_running(app)) { DestroyWindow(app->window); return; }
     if (app->job) InterlockedExchange(&app->job->cancel, 1);
     if (app->age_job) InterlockedExchange(&app->age_job->cancel, 1);
+    if (app->cover_thread) InterlockedExchange(&app->cover_cancel, 1);
     app->page.notice = L"正在结束后台操作";
     refresh_window(app);
 }
@@ -519,14 +619,15 @@ static bool open_address(App *app, const wchar_t *id, const wchar_t *title, cons
         app->page.notice = L"播放地址无效，请检查 HTTP/HTTPS 地址";
         return false;
     }
-    wchar_t canonical[2049], launch[128];
+    wchar_t canonical[2049], detail[AGE_SERIES_URL], launch[128];
     bool tracked = !app->page.sample && id && browser_episode(url, NULL, canonical);
-    bool automatic = mode == PLAY_DEFAULT && !app->page.sample && age_automatic_address(app->database, id, url);
-    if (mode == PLAY_DEFAULT && (tracked || automatic)) {
+    bool series = !app->page.sample && id && age_detail_id(url, NULL) && age_series_url(url, detail);
+    if (mode == PLAY_DEFAULT && (tracked || series)) {
         HWND window = player_open(app->player, app->window, BROWSER_CHANGED, app->page.theme,
-            app->database, app->data, id, title, automatic ? url : canonical, resume || automatic, automatic ? episode : 0);
+            app->database, app->data, id, title, series ? detail : canonical, resume, episode);
         if (window) { app->player = window; return true; }
-        app->page.notice = L"内置播放器暂不可用，已尝试在浏览器中打开";
+        app->page.notice = L"暂时无法启动内置播放器，可从播放地址管理中用浏览器打开";
+        return false;
     } else if (tracked && mode == PLAY_EXTENSION) {
         if (!app->browser) app->browser = browser_start(app->database, app->data, app->window, BROWSER_CHANGED);
         if (!app->browser || !browser_launch(app->browser, id, canonical, launch)) {
@@ -542,10 +643,89 @@ static bool open_address(App *app, const wchar_t *id, const wchar_t *title, cons
     return true;
 }
 
-static bool open_reminder_address(void *context, const FollowedWork *work, const wchar_t *url, int episode)
+static void play_work(App *app, const wchar_t *id, const wchar_t *title, const wchar_t *preferred, int episode, bool from_reminder)
+{
+    if (app->page.sample || app->exiting || !id) return;
+    cancel_pending_play(app);
+    AgePlayback playback;
+    if (age_saved_playback(app->database, id, preferred, episode, &playback)) {
+        bool opened = open_address(app, id, title, playback.url, PLAY_DEFAULT, true, playback.episode);
+        if (from_reminder) reminder_window_playback_result(app->reminder, opened, app->page.notice);
+        return;
+    }
+
+    app->play_request = (PlayRequest){_wcsdup(id), _wcsdup(title), episode, from_reminder};
+    if (!app->play_request.id || !app->play_request.title) {
+        app->page.notice = L"暂时无法启动 AGE 地址查找";
+        finish_play_request(app, false);
+    } else if (queue_age_binding(app, id, AGE_MATCH_ON_DEMAND)) {
+        app->page.notice = L"正在查找 AGE 片源";
+        if (from_reminder) reminder_window_playback_result(app->reminder, false, app->page.notice);
+    } else finish_play_request(app, false);
+    refresh_window(app);
+}
+
+static const wchar_t *age_notice(AgeBindResult result)
+{
+    switch (result) {
+    case AGE_BOUND: return L"已保存 AGE 播放地址";
+    case AGE_ALREADY_CONFIGURED: return L"已有保存的播放地址";
+    case AGE_NOT_FOUND: return L"AGE 暂未找到可确认的片源";
+    case AGE_AMBIGUOUS: return L"AGE 有多个同名结果，可在播放地址管理中手动添加";
+    case AGE_UNAVAILABLE: return L"暂时无法连接 AGE，请稍后重试";
+    case AGE_STORAGE_ERROR: return L"暂时无法保存 AGE 播放地址";
+    default: return NULL;
+    }
+}
+
+static void finish_age_job(App *app)
+{
+    AgeJob *job = app->age_job;
+    if (!job) return;
+    WaitForSingleObject(app->age_thread, INFINITE);
+    CloseHandle(app->age_thread);
+    app->age_thread = NULL;
+    app->age_job = NULL;
+    AgeBindResult result = http_cancelled(&job->cancel) ? AGE_CANCELLED : job->result;
+    if (app->exiting) {
+        free_age_job(job);
+        if (!jobs_running(app)) DestroyWindow(app->window);
+        return;
+    }
+
+    bool waiting = pending_play_for(app, job->id);
+    if (result != AGE_CANCELLED && (waiting || !app->play_request.id)) app->page.notice = age_notice(result);
+    if (result == AGE_BOUND) refresh_data(app, false);
+    if (waiting && result != AGE_CANCELLED) {
+        AgePlayback playback;
+        PlayRequest *request = &app->play_request;
+        if (age_saved_playback(app->database, job->id, NULL, request->episode, &playback)) {
+            bool opened = open_address(app, job->id, request->title, playback.url, PLAY_DEFAULT, true, playback.episode);
+            finish_play_request(app, opened);
+        } else if (result != AGE_ALREADY_CONFIGURED || job->mode == AGE_MATCH_ON_DEMAND ||
+                   !queue_age_binding(app, job->id, AGE_MATCH_ON_DEMAND)) {
+            if (result == AGE_ALREADY_CONFIGURED && job->mode == AGE_MATCH_ON_DEMAND)
+                app->page.notice = L"暂未找到可打开的 AGE 播放地址";
+            finish_play_request(app, false);
+        }
+    }
+    free_age_job(job);
+    start_age_job(app);
+    refresh_window(app);
+}
+
+static void open_reminder_address(void *context, const FollowedWork *work, const wchar_t *url, int episode, bool selected_link)
 {
     App *app = context;
-    return !app->exiting && open_address(app, work->id, work->title, url, PLAY_DEFAULT, true, episode);
+    if (app->exiting) return;
+    if (selected_link && url && !age_series_url(url, NULL)) {
+        cancel_pending_play(app);
+        bool opened = open_address(app, work->id, work->title, url, PLAY_BROWSER, false, 0);
+        reminder_window_playback_result(app->reminder, opened, app->page.notice);
+        return;
+    }
+    if (selected_link) browser_episode(url, &episode, NULL);
+    play_work(app, work->id, work->title, url, episode, true);
 }
 
 static void open_playback(App *app, bool resume)
@@ -553,9 +733,9 @@ static void open_playback(App *app, bool resume)
     const FollowedWork *work = page_selected_work(&app->page);
     if (!work) return;
     const wchar_t *url = resume ? work->resume_url : app->page.link < work->link_count ? work->links[app->page.link].url : NULL;
-    if (!url) return;
-    int episode = app->page.airing < app->page.following.airing_count ? app->page.following.airings[app->page.airing].episode : 0;
-    open_address(app, work->id, work->title, url, PLAY_DEFAULT, resume, episode);
+    int episode = resume ? work->resume_episode :
+        app->page.airing < app->page.following.airing_count ? app->page.following.airings[app->page.airing].episode : 0;
+    play_work(app, work->id, work->title, url, episode, false);
 }
 
 static void select_view(FollowingPage *page, bool list)
@@ -572,6 +752,7 @@ static void show_section(App *app, PageSection section)
     app->page.section = section;
     app->page.link_menu = false;
     app->page.focus = -1;
+    queue_saved_covers(app, section);
     LibraryKind kind;
     if (!page_library_kind(section, &kind)) return;
     if (!app->page.library.panes[kind].loaded)
@@ -592,6 +773,95 @@ static void end_modal(App *app)
         refresh_data(app, false);
     }
 }
+
+#ifdef ANIDESK_INSTALLED
+static DWORD WINAPI migrate_files(void *parameter)
+{
+    App *app = parameter;
+    return location_configure(&app->location, app->migrate_to, true) ? 0 : 1;
+}
+
+static HRESULT CALLBACK migration_progress(HWND window, UINT event, WPARAM wp, LPARAM lp, LONG_PTR worker)
+{
+    (void)wp;
+    (void)lp;
+    if (event == TDN_CREATED) {
+        SendMessageW(window, TDM_ENABLE_BUTTON, IDOK, FALSE);
+        SendMessageW(window, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 30);
+    }
+    if (event == TDN_TIMER && WaitForSingleObject((HANDLE)worker, 0) == WAIT_OBJECT_0) {
+        SendMessageW(window, TDM_ENABLE_BUTTON, IDOK, TRUE);
+        PostMessageW(window, TDM_CLICK_BUTTON, IDOK, 0);
+    }
+    return S_OK;
+}
+
+static bool migrate_with_progress(App *app)
+{
+    HANDLE worker = CreateThread(NULL, 0, migrate_files, app, 0, NULL);
+    if (!worker) return false;
+    TASKDIALOGCONFIG dialog = {
+        .cbSize = sizeof dialog, .dwFlags = TDF_SHOW_MARQUEE_PROGRESS_BAR | TDF_CALLBACK_TIMER,
+        .pszWindowTitle = L"AniDesk · 迁移数据", .pszMainInstruction = L"正在复制并校验观看记录、设置和缓存…",
+        .pszContent = app->migrate_to, .dwCommonButtons = TDCBF_OK_BUTTON,
+        .pfCallback = migration_progress, .lpCallbackData = (LONG_PTR)worker
+    };
+    TaskDialogIndirect(&dialog, NULL, NULL, NULL);
+    DWORD result = 1;
+    WaitForSingleObject(worker, INFINITE);
+    GetExitCodeThread(worker, &result);
+    CloseHandle(worker);
+    return result == 0;
+}
+
+static bool pick_data_folder(HWND owner, wchar_t path[MAX_PATH])
+{
+    IFileOpenDialog *picker = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&picker)))
+        return false;
+    IShellItem *item = NULL;
+    PWSTR selected = NULL;
+    IFileOpenDialog_SetTitle(picker, L"选择空文件夹，也可以在此新建数据文件夹");
+    bool ok = SUCCEEDED(IFileOpenDialog_SetOptions(picker, FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)) &&
+        SUCCEEDED(IFileOpenDialog_Show(picker, owner)) && SUCCEEDED(IFileOpenDialog_GetResult(picker, &item)) &&
+        SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &selected)) && wcslen(selected) < MAX_PATH;
+    if (ok) wcscpy(path, selected);
+    CoTaskMemFree(selected);
+    if (item) IShellItem_Release(item);
+    IFileOpenDialog_Release(picker);
+    return ok;
+}
+
+static void choose_data_folder(App *app)
+{
+    if (app->page.sample || app->exiting || app->job || app->modal) return;
+    wchar_t path[MAX_PATH] = {0}, message[1024];
+    bool standard = !_wcsicmp(app->data, app->location.standard);
+    app->modal = true;
+    int choice = IDNO;
+    if (!standard) {
+        swprintf(message, ARRAYSIZE(message), L"当前目录\n%ls\n\n要迁到安装位置下的数据目录吗？\n%ls\n\n选择“否”可自行指定空文件夹。",
+                 app->data, app->location.standard);
+        choice = MessageBoxW(app->window, message, L"选择数据保存位置", MB_YESNOCANCEL | MB_ICONQUESTION);
+    }
+    if (choice == IDYES) wcscpy(path, app->location.standard);
+    else if (choice == IDNO) pick_data_folder(app->window, path);
+    if (*path && (!location_empty(path) || PathIsPrefixW(app->data, path) || PathIsPrefixW(path, app->data))) {
+        MessageBoxW(app->window, L"请选择独立的本地空文件夹，不能选择当前目录或其子目录。已有文件不会被覆盖。", L"无法使用此位置", MB_OK | MB_ICONWARNING);
+        *path = 0;
+    }
+    if (*path) {
+        swprintf(message, ARRAYSIZE(message), L"从  %ls\n到  %ls\n\n将关闭播放器，复制观看记录、设置、封面和备份。"
+                 L"校验通过后自动重启并使用新目录。原目录会保留，不再同步更新。\n\n现在迁移吗？", app->data, path);
+        if (MessageBoxW(app->window, message, L"迁移数据", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) *path = 0;
+    }
+    end_modal(app);
+    if (*path && !app->exiting) {
+        wcscpy(app->migrate_to, path);
+        request_exit(app);
+    }
+}
+#endif
 
 static void customize_reminder(App *app)
 {
@@ -694,9 +964,11 @@ static bool apply_library(App *app, LibraryAction action, const LibraryEdit *edi
     }
     if (action == WORK_FOLLOW || action == WORK_RESTORE) {
         queue_work_sync(app, edit->id);
-        queue_age_binding(app, edit->id);
+        queue_age_binding(app, edit->id, AGE_MATCH_FOLLOWING);
+        queue_saved_covers(app, PAGE_FOLLOWING);
     }
-    if (action == WORK_UNFOLLOW || action == WORK_FINISH_FOLLOWING) cancel_age_binding(app, edit->id);
+    if (action == WORK_UNFOLLOW || action == WORK_FINISH_FOLLOWING || action == WORK_FINISH_BACKLOG || action == WORK_DELETE_BACKLOG)
+        cancel_age_binding(app, edit->id);
     if (action == WORK_PROGRESS) {
         if (edit->episode) swprintf(app->page.library.progress, ARRAYSIZE(app->page.library.progress), L"%d", edit->episode);
         else app->page.library.progress[0] = 0;
@@ -705,23 +977,28 @@ static bool apply_library(App *app, LibraryAction action, const LibraryEdit *edi
     return true;
 }
 
-static void playback_links(App *app, const wchar_t *id, const wchar_t *title, const LibraryLinks *links, bool more, bool followed)
+static void playback_links(App *app, const wchar_t *id, const wchar_t *title, const LibraryLinks *links)
 {
-    enum { OPEN_TRACKED = 1, OPEN_DIRECT, ADD_ADDRESS, PREFER_ADDRESS, MOVE_ADDRESS, DELETE_ADDRESS, MATCH_AGE };
-    const wchar_t *const options[] = {L"用浏览器扩展播放", L"在浏览器中直接打开", L"添加地址", L"设为默认", L"地址上移", L"删除地址", L"从 AGE 自动匹配"};
+    enum { OPEN_NATIVE = 1, OPEN_TRACKED, OPEN_DIRECT, ADD_ADDRESS, PREFER_ADDRESS, MOVE_ADDRESS, DELETE_ADDRESS, MATCH_AGE };
+    const wchar_t *const options[] = {L"内置播放", L"用浏览器扩展播放", L"在浏览器中直接打开", L"添加地址", L"设为默认", L"地址上移", L"删除地址", L"从 AGE 自动匹配"};
+    const wchar_t *const empty[] = {options[ADD_ADDRESS - 1], options[MATCH_AGE - 1]};
     app->modal = true;
-    UINT choice = more ? choose_menu(app, options, ARRAYSIZE(options) - (!followed || links->count > 0)) : 0;
+    UINT choice = links->count ? choose_menu(app, options, ARRAYSIZE(options)) : choose_menu(app, empty, ARRAYSIZE(empty));
+    if (!links->count && choice) choice = choice == 1 ? ADD_ADDRESS : MATCH_AGE;
     bool changed = false;
-    if (choice == MATCH_AGE) queue_age_binding(app, id);
+    if (choice == MATCH_AGE) queue_age_binding(app, id, AGE_MATCH_ON_DEMAND);
     else if (choice == ADD_ADDRESS) changed = dialog_link_form(app->window, app->page.theme, app->database, id, !links->count);
-    else if (!more || choice) {
+    else if (choice) {
         size_t selected = 0;
-        const wchar_t *heading = more ? options[choice - 1] : L"选择播放地址";
-        if ((!more && links->count == 1) || dialog_select_link(app->window, app->page.theme, heading, links, &selected)) {
+        if (dialog_select_link(app->window, app->page.theme, options[choice - 1], links, &selected)) {
             const LibraryLink *link = &links->items[selected];
-            if (choice <= OPEN_DIRECT) {
-                PlaybackMode mode = choice == OPEN_TRACKED ? PLAY_EXTENSION : choice == OPEN_DIRECT ? PLAY_BROWSER : PLAY_DEFAULT;
-                open_address(app, id, title, link->url, mode, false, 0);
+            if (choice == OPEN_NATIVE) {
+                int episode = 0;
+                browser_episode(link->url, &episode, NULL);
+                play_work(app, id, title, link->url, episode, false);
+            } else if (choice <= OPEN_DIRECT) {
+                cancel_pending_play(app);
+                open_address(app, id, title, link->url, choice == OPEN_TRACKED ? PLAY_EXTENSION : PLAY_BROWSER, false, 0);
             } else if (choice != DELETE_ADDRESS || ask(app, L"删除播放地址", L"确定删除选中的播放地址？")) {
                 LibraryAction action = choice == PREFER_ADDRESS ? LINK_PREFER : choice == MOVE_ADDRESS ? LINK_MOVE : LINK_DELETE;
                 LibraryResult result = library_write(app->database, action, &(LibraryEdit){.id = id, .link = link->id});
@@ -743,7 +1020,7 @@ static void following_links(App *app)
     if (!work || app->page.sample) return;
     LibraryLinks links = {0};
     if (library_read_links(app->database, work->id, &links)) {
-        playback_links(app, work->id, work->title, &links, true, true);
+        playback_links(app, work->id, work->title, &links);
         library_free_links(&links);
     } else app->page.notice = L"暂时无法读取播放地址";
 }
@@ -753,9 +1030,10 @@ static void connect_browser(App *app)
     if (!app->browser) app->browser = browser_start(app->database, app->data, app->window, BROWSER_CHANGED);
     if (!app->browser) { app->page.notice = L"C 版浏览器连接无法启动，请检查本机端口 18744"; return; }
     wchar_t extension[PORTABLE_PATH_LENGTH];
-    wchar_t *slash = wcsrchr(app->data, L'\\');
-    int prefix = slash ? (int)(slash - app->data) : 0;
-    swprintf(extension, ARRAYSIZE(extension), L"%.*ls\\browser-extension-c", prefix, app->data);
+    if (!beside_exe(extension, ARRAYSIZE(extension), L"browser-extension-c")) {
+        app->page.notice = L"找不到浏览器扩展目录";
+        return;
+    }
     app->modal = true;
     dialog_browser(app->window, app->page.theme, browser_token(app->browser), extension);
     end_modal(app);
@@ -820,9 +1098,11 @@ static void library_item_action(App *app, LibraryKind kind, PageAction action)
         edit.date = view->date;
         apply_library(app, WORK_SAVE_DATE, &edit, L"看完日期已保存");
     } else if (action == ACTION_LIBRARY_RESUME) {
-        open_address(app, item->id, item->title, item->resume, PLAY_DEFAULT, true, 0);
-    } else if (action == ACTION_LIBRARY_OPEN_LINK || action == ACTION_LIBRARY_LINKS) {
-        playback_links(app, item->id, item->title, &view->links, action == ACTION_LIBRARY_LINKS, item->followed);
+        play_work(app, item->id, item->title, item->resume, item->resume_episode, false);
+    } else if (action == ACTION_LIBRARY_OPEN_LINK) {
+        play_work(app, item->id, item->title, NULL, 0, false);
+    } else if (action == ACTION_LIBRARY_LINKS) {
+        playback_links(app, item->id, item->title, &view->links);
     } else {
         wchar_t date[16];
         app->modal = true;
@@ -887,8 +1167,9 @@ static void invoke_library(App *app, PageHit hit)
     }
     case ACTION_LIBRARY_SELECT:
     case ACTION_LIBRARY_ACTIVATE:
-        if (!choose_library_item(app, kind, hit.index) || hit.action == ACTION_LIBRARY_SELECT || kind == LIBRARY_BACKLOG) return;
-        hit.action = kind == LIBRARY_SEASON ? ACTION_LIBRARY_TOGGLE_FOLLOW : ACTION_LIBRARY_NOTE;
+        if (!choose_library_item(app, kind, hit.index) || hit.action == ACTION_LIBRARY_SELECT) return;
+        hit.action = kind == LIBRARY_SEASON ? ACTION_LIBRARY_TOGGLE_FOLLOW :
+            kind == LIBRARY_BACKLOG ? ACTION_LIBRARY_OPEN_LINK : ACTION_LIBRARY_NOTE;
         break;
     default: break;
     }
@@ -898,18 +1179,16 @@ static void invoke_library(App *app, PageHit hit)
     }
     if (hit.action == ACTION_LIBRARY_CONNECT) { connect_browser(app); return; }
     if (hit.action == ACTION_LIBRARY_MANUAL || hit.action == ACTION_LIBRARY_SEARCH) {
-        LibraryItem added = {0};
         app->modal = true;
         bool saved = hit.action == ACTION_LIBRARY_MANUAL ?
             dialog_manual_work(app->window, app->page.theme, kind, app->database) :
-            dialog_search_work(app->window, app->page.theme, kind, app->database, &added);
+            dialog_search_work(app->window, app->page.theme, kind, app->database);
         end_modal(app);
         if (saved) {
             app->page.notice = L"作品已添加到 C 版";
             refresh_data(app, false);
-            if (added.cover_url && *added.cover_url) start_job(app, JOB_COVER, BACKUP_BACKLOG, added.cover_url);
+            queue_saved_covers(app, app->page.section);
         }
-        library_free_item(&added);
         return;
     }
     library_item_action(app, kind, hit.action);
@@ -988,6 +1267,13 @@ static void invoke_action(App *app, PageHit hit)
     case ACTION_APPLY_THEME: store_theme(app); break;
     case ACTION_REVERT_THEME: page->theme = page->saved_theme; break;
     case ACTION_RESET_THEME: page->theme = THEME_SODA; break;
+    case ACTION_DATA_OPEN:
+        if ((INT_PTR)ShellExecuteW(app->window, L"open", app->data, NULL, NULL, SW_SHOWNORMAL) <= 32)
+            page->notice = L"暂时无法打开数据目录";
+        break;
+#ifdef ANIDESK_INSTALLED
+    case ACTION_DATA_MOVE: choose_data_folder(app); return;
+#endif
     case ACTION_BACKUP_IMPORT: choose_backup(app, true, BACKUP_FOLLOWING); break;
     case ACTION_BACKUP_EXPORT:
         if (hit.index <= BACKUP_ARCHIVE) choose_backup(app, false, (BackupKind)hit.index);
@@ -1184,6 +1470,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         SetTimer(window, DATE_TIMER, 60000, NULL);
         if (!page->sample && browser_configured(app->data))
             app->browser = browser_start(app->database, app->data, window, BROWSER_CHANGED);
+        queue_saved_covers(app, page->section);
         return 0;
     case WM_CTLCOLOREDIT:
         if (app->input_color) {
@@ -1329,11 +1616,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             refresh_data(app, false);
         }
         return 0;
-    case JOB_COVER_READY:
-        graphics_drop_images(&app->graphics);
-        reminder_window_refresh(app->reminder, true);
-        refresh_window(app);
-        return 0;
+    case JOB_COVER_READY: repaint_covers(app); return 0;
+    case SAVED_COVERS_DONE: finish_saved_covers(app, wparam != 0); return 0;
     case BROWSER_CHANGED:
         refresh_data(app, false);
         return 0;
@@ -1426,20 +1710,35 @@ static int render_preview(Theme theme, const wchar_t *path, const wchar_t *layou
     return success ? 0 : 2;
 }
 
+static void show_instance(const wchar_t *class_name)
+{
+    HWND existing = FindWindowW(class_name, NULL);
+    if (existing) {
+        DWORD process = 0;
+        GetWindowThreadProcessId(existing, &process);
+        AllowSetForegroundWindow(process);
+        PostMessageW(existing, SHOW_EXISTING, 0, 0);
+    }
+}
+
 static int run_window(HINSTANCE instance, int show, App *app)
 {
+#ifdef ANIDESK_INSTALLED
+    const wchar_t *class_name = app->page.sample ? L"AniDesk.C.Installed.Sample" : L"AniDesk.C.Installed";
+    const wchar_t *mutex_name = app->page.sample ? INSTALLED_MUTEX L".Sample" : INSTALLED_MUTEX;
+#else
     const wchar_t *class_name = app->page.sample ? L"AniDesk.C.Following.Sample" : L"AniDesk.C.Following";
     const wchar_t *mutex_name = app->page.sample ? L"Local\\AniDesk.C.Following.Sample" : L"Local\\AniDesk.C.Following";
-    HANDLE running = CreateMutexW(NULL, FALSE, mutex_name);
+#endif
+    HANDLE running = NULL;
+#ifdef ANIDESK_INSTALLED
+    running = app->data_lock;
+#endif
+    bool acquired = running != NULL;
+    if (!acquired) running = CreateMutexW(NULL, FALSE, mutex_name);
     if (!running) return 1;
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND existing = FindWindowW(class_name, NULL);
-        if (existing) {
-            DWORD process = 0;
-            GetWindowThreadProcessId(existing, &process);
-            AllowSetForegroundWindow(process);
-            PostMessageW(existing, SHOW_EXISTING, 0, 0);
-        }
+    if (!acquired && GetLastError() == ERROR_ALREADY_EXISTS) {
+        show_instance(class_name);
         CloseHandle(running);
         return 0;
     }
@@ -1470,6 +1769,21 @@ static int run_window(HINSTANCE instance, int show, App *app)
         TranslateMessage(&event);
         DispatchMessageW(&event);
     }
+#ifdef ANIDESK_INSTALLED
+    if (*app->migrate_to) {
+        // WM_DESTROY has stopped all writers. Keep the single-instance lock through publication.
+        bool moved = migrate_with_progress(app);
+        wchar_t message[560], exe[MAX_PATH];
+        swprintf(message, ARRAYSIZE(message), moved ?
+                 L"迁移完成。重启后将使用以下目录，原数据仍保留。\n\n%ls" :
+                 L"迁移未完成，仍将使用原目录。\n\n%ls\n\n请检查空间、写入权限和文件占用，避免选择原目录的子文件夹。",
+                 moved ? app->migrate_to : app->data);
+        MessageBoxW(NULL, message, L"AniDesk · 数据迁移", MB_OK | (moved ? MB_ICONINFORMATION : MB_ICONWARNING));
+        CloseHandle(running);
+        if (GetModuleFileNameW(NULL, exe, MAX_PATH)) ShellExecuteW(NULL, L"open", exe, NULL, NULL, SW_SHOWNORMAL);
+        return moved ? 0 : 2;
+    }
+#endif
     CloseHandle(running);
     return result < 0 ? 1 : (int)event.wParam;
 }
@@ -1481,10 +1795,50 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     App app = {0};
-    if (!argv || !portable_paths(&app)) {
+    if (!argv) return 1;
+#ifdef ANIDESK_INSTALLED
+    if (!location_init(&app.location)) { LocalFree(argv); return 1; }
+    // Acquire before resolving paths or opening SQLite, including during another instance's migration.
+    if (argc == 1) {
+        app.data_lock = CreateMutexW(NULL, FALSE, INSTALLED_MUTEX);
+        if (!app.data_lock || GetLastError() == ERROR_ALREADY_EXISTS) {
+            if (app.data_lock) {
+                show_instance(L"AniDesk.C.Installed");
+                CloseHandle(app.data_lock);
+            }
+            LocalFree(argv);
+            return app.data_lock ? 0 : 1;
+        }
+    }
+    if ((argc == 3 || argc == 4) && !wcscmp(argv[1], L"--configure-data")) {
+        HANDLE lock = CreateMutexW(NULL, FALSE, INSTALLED_MUTEX);
+        bool ok = lock && GetLastError() != ERROR_ALREADY_EXISTS &&
+                  location_configure(&app.location, argv[2], argc == 4 && !wcscmp(argv[3], L"--legacy"));
+        if (lock) CloseHandle(lock);
+        LocalFree(argv);
+        return ok ? 0 : 2;
+    }
+#endif
+    if (!app_paths(&app)) {
+        if (argc == 1) MessageBoxW(NULL, L"数据目录不可用。请检查磁盘连接和目录权限，再重新启动。", app_name, MB_OK | MB_ICONERROR);
         if (argv) LocalFree(argv);
         return 1;
     }
+#ifdef ANIDESK_INSTALLED
+    if (argc == 1 || (argc > 1 && wcscmp(argv[1], L"--demo") && wcscmp(argv[1], L"--preview"))) {
+        int created = SHCreateDirectoryExW(NULL, app.data, NULL);
+        if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS) {
+            if (argc == 1) MessageBoxW(NULL, L"无法创建个人数据目录，请检查文件夹权限。", app_name, MB_OK | MB_ICONERROR);
+            LocalFree(argv);
+            return 2;
+        }
+    }
+    if (argc == 3 && wcscmp(argv[1], L"--import-portable") == 0) {
+        bool ok = storage_import_portable(argv[2], app.database, app.preferences);
+        LocalFree(argv);
+        return ok ? 0 : 2;
+    }
+#endif
     Day today = calendar_today();
     if (argc == 2 && wcscmp(argv[1], L"--check-data") == 0) {
         Following data;
@@ -1536,6 +1890,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     int result = 2;
     INITCOMMONCONTROLSEX controls = {.dwSize = sizeof controls, .dwICC = ICC_WIN95_CLASSES | ICC_DATE_CLASSES};
     InitCommonControlsEx(&controls);
+#ifdef ANIDESK_INSTALLER_FIXTURE
+    if (argc == 3 && !wcscmp(argv[1], L"--test-move") && wcslen(argv[2]) < MAX_PATH) {
+        wcscpy(app.migrate_to, argv[2]);
+        bool moved = migrate_with_progress(&app);
+        CoUninitialize();
+        LocalFree(argv);
+        return moved ? 0 : 2;
+    }
+#endif
     Theme theme = saved_theme(&app);
     if ((argc == 4 || argc == 5) && wcscmp(argv[1], L"--preview") == 0) {
         if (parse_theme(argv[2], &theme)) result = render_preview(theme, argv[3], argc == 5 ? argv[4] : L"calendar");
@@ -1558,6 +1921,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         free_following(&app.page.following);
         library_view_free(&app.page.library);
         free(app.sync_due);
+        clear_play_request(&app);
         while (app.age_queue) {
             AgeJob *queued = app.age_queue;
             app.age_queue = queued->next;

@@ -8,6 +8,7 @@
 #include <wincodec.h>
 
 typedef D2D1_RECT_F Rect;
+typedef enum { CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_DOWN, CHEVRON_UP } Chevron;
 
 typedef struct {
     ID2D1Bitmap *bitmap;
@@ -52,6 +53,7 @@ bool graphics_end(Graphics *graphics);
 Rect box(float x, float y, float width, float height);
 void paint_fill(Graphics *graphics, Rect rect, unsigned rgb);
 void paint_line(Graphics *graphics, float x1, float y1, float x2, float y2, float stroke, unsigned rgb);
+void paint_chevron(Graphics *graphics, Rect rect, Chevron direction, float span, unsigned rgb);
 void paint_triangle(Graphics *graphics, const D2D1_POINT_2F points[3], unsigned rgb);
 void paint_rounded(Graphics *graphics, Rect rect, float radius, unsigned fill, unsigned border, float stroke);
 void paint_ellipse(Graphics *graphics, Rect rect, unsigned rgb, float opacity);

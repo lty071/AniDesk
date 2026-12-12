@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Test, [switch]$Preview, [switch]$TestBrowser)
+param([switch]$Test, [switch]$Preview, [switch]$TestBrowser, [switch]$Installed, [switch]$InstallerFixture)
 
 $ErrorActionPreference = 'Stop'
 
@@ -39,9 +39,19 @@ $dataFixture = Join-Path $build "$job-data-fixture"
 $libraryFixture = Join-Path $build "$job-library-fixture"
 $fixture = Join-Path $build "$job-test#%.db"
 $executable = Join-Path $build 'AniDesk-C.exe'
+if ($Installed) {
+    $null = [IO.Directory]::CreateDirectory((Join-Path $build 'installed'))
+    $executable = Join-Path $build 'installed\AniDesk.exe'
+}
 $common = @('-std=c17', '-DUNICODE', '-D_UNICODE', '-DCOBJMACROS', '-DLIBARCHIVE_STATIC', '-D_WIN32_WINNT=0x0A00',
             '-Wall', '-Wextra', '-Wpedantic', '-Os', '-ffunction-sections', '-fdata-sections',
             '-municode', '-Wl,--gc-sections')
+if ($Installed) { $common += '-DANIDESK_INSTALLED' }
+if ($InstallerFixture) {
+    if (!$Installed) { throw 'InstallerFixture requires -Installed' }
+    $common += '-DANIDESK_INSTALLER_FIXTURE'
+    $executable = Join-Path $build 'installed\Fixture.exe'
+}
 $pageFiles = @('following_page.c', 'library_view.c', 'library.c', 'network.c', 'graphics.c', 'schedule.c', 'storage.c', $resource, $sqlite,
                '-ld2d1', '-ldwrite', '-lwindowscodecs', '-lole32', '-lbcrypt', '-lwinhttp', '-lcrypt32')
 $archiveLibraries = @('archive','crypto','regex','expat','zstd','lz4','b2','bz2','z','iconv','lzma') | ForEach-Object {
@@ -56,18 +66,23 @@ Push-Location -LiteralPath $source
 try {
     Invoke-BuildTool $windres @('--codepage=65001', '-i', 'app.rc', '-O', 'coff', '-o', $resource)
     Invoke-BuildTool $compiler ($common + @('-mwindows', '-s', '-isystem', $webviewSdk,
-        'window.c', 'catalog.c', 'browser_bridge.c', 'library_dialogs.c', 'note.c', 'player.c', 'player_ui.c',
+        'window.c', 'data_location.c', 'catalog.c', 'browser_bridge.c', 'library_dialogs.c', 'note.c', 'player.c', 'player_ui.c',
         'reminder_window.c', 'reminder_appearance.c', 'age_source.c') +
-        $dataFiles + $pageFiles + $dataLibraries + @('-lcomdlg32', '-lcomctl32', '-lshell32', '-lgdi32', '-luuid', '-o', $pending))
+        $dataFiles + $pageFiles + $dataLibraries + @('-lcomdlg32', '-lcomctl32', '-lshell32', '-lshlwapi', '-lgdi32', '-luuid', '-o', $pending))
 
     if ($Test -or $TestBrowser) {
         Invoke-BuildTool $compiler ($common + @('-I.', '../tests/schedule_test.c', 'schedule.c', 'storage.c',
             $sqlite, '-lbcrypt', '-lwinhttp', '-o', $testProgram))
         Invoke-BuildTool $testProgram @($fixture)
         Invoke-BuildTool $compiler ($common + @('-I.', '../tests/following_page_test.c') + $pageFiles + @('-o', $pageTest))
-        Invoke-BuildTool $pageTest @()
-        Invoke-BuildTool $compiler ($common + @('-I.', '../tests/data_phase_test.c', 'schedule.c','storage.c','network.c') + $dataFiles +
-            @($resource, $sqlite, '-lwinhttp') + $dataLibraries + @('-o', $dataTest))
+        $pageArguments = @()
+        if ($Preview) {
+            $null = [IO.Directory]::CreateDirectory((Join-Path $build 'preview'))
+            $pageArguments += Join-Path $build 'preview\controls.png'
+        }
+        Invoke-BuildTool $pageTest $pageArguments
+        Invoke-BuildTool $compiler ($common + @('-I.', '../tests/data_phase_test.c', 'schedule.c','storage.c','network.c','data_location.c') + $dataFiles +
+            @($resource, $sqlite, '-lwinhttp','-lshell32','-lshlwapi') + $dataLibraries + @('-o', $dataTest))
         Invoke-BuildTool $dataTest @($dataFixture)
         $null = [IO.Directory]::CreateDirectory($libraryFixture)
         Invoke-BuildTool $compiler ($common + @('-I.', '../tests/library_test.c', 'library.c', 'catalog.c', 'browser_bridge.c', 'age_source.c',

@@ -7,6 +7,7 @@
 #include "backup.h"
 #include "schedule.h"
 #include "storage.h"
+#include "data_location.h"
 #include "sync.h"
 
 typedef enum { ONLINE, OFFLINE, INTERRUPTED, THROTTLED } TestNetwork;
@@ -73,8 +74,10 @@ static void location(wchar_t *path, const wchar_t *directory, const wchar_t *nam
 int wmain(int argc, wchar_t **argv)
 {
     assert(argc == 2);
-    wchar_t database[PORTABLE_PATH_LENGTH];
-    location(database, argv[1], L"anidesk.db");
+    wchar_t database[PORTABLE_PATH_LENGTH], portable[PORTABLE_PATH_LENGTH];
+    assert(CreateDirectoryW(argv[1], NULL));
+    location(portable, argv[1], L"data-c");
+    location(database, portable, L"anidesk.db");
     sqlite3 *db = storage_open(database);
     assert(db && scalar(db, "SELECT max(version) FROM schema_migrations") == 5);
     assert(storage_exec(db,
@@ -100,6 +103,54 @@ int wmain(int argc, wchar_t **argv)
         "{\"items\":[{\"sites\":[{\"site\":\"bangumi\",\"id\":\"301\"}],\"broadcast\":\"R/%s/P7D\",\"end\":\"\"}]}",
         sqlite3_column_text(date, 0));
     sqlite3_finalize(date);
+    wchar_t installed[MAX_PATH], settings[MAX_PATH], original[MAX_PATH];
+    assert(swprintf(installed, MAX_PATH, L"%ls\\installed.db", argv[1]) > 0);
+    assert(swprintf(settings, MAX_PATH, L"%ls\\settings.ini", argv[1]) > 0);
+    assert(swprintf(original, MAX_PATH, L"%ls\\settings.ini", portable) > 0);
+    assert(WritePrivateProfileStringW(L"appearance", L"theme", L"sakura", original));
+    assert(!storage_import_portable(argv[1], installed, settings));
+    assert(storage_import_portable(portable, installed, settings));
+    assert(!storage_import_portable(portable, installed, settings));
+    assert(GetFileAttributesW(settings) != INVALID_FILE_ATTRIBUTES);
+    sqlite3 *copy = storage_read(installed);
+    assert(copy && scalar(copy, "SELECT count(*) FROM follow_records") == 3);
+    assert(scalar(copy, "SELECT count(*) FROM archive_records WHERE rating=9.5") == 1);
+    assert(scalar(copy, "SELECT count(*) FROM browser_watch_progress WHERE last_position_seconds=505.5") == 1);
+    sqlite3_close(copy);
+    assert(scalar(db, "SELECT count(*) FROM backlog_records") == 1);
+    puts("Portable migration passed (open WAL, settings, resume, archive and no overwrite).");
+    DataLocation layout = {0};
+    wchar_t moved[MAX_PATH], active[MAX_PATH], next[MAX_PATH], file[MAX_PATH];
+    assert(swprintf(layout.file, MAX_PATH, L"%ls\\data-location.txt", argv[1]) > 0);
+    assert(swprintf(layout.standard, MAX_PATH, L"%ls\\Data", argv[1]) > 0);
+    wcscpy(layout.legacy, portable);
+    assert(swprintf(moved, MAX_PATH, L"%ls\\新位置 01", argv[1]) > 0);
+    assert(swprintf(next, MAX_PATH, L"%ls\\Data\\nested", argv[1]) > 0);
+    assert(swprintf(file, MAX_PATH, L"%ls\\covers", portable) > 0 && CreateDirectoryW(file, NULL));
+    assert(swprintf(file, MAX_PATH, L"%ls\\covers\\a.jpg", portable) > 0 && CopyFileW(original, file, TRUE));
+    assert(storage_snapshot(database, portable, L"migration-test"));
+    assert(location_configure(&layout, layout.standard, true));
+    assert(location_read(&layout, active, true) && !wcscmp(active, layout.standard));
+    assert(!location_configure(&layout, next, false));
+    assert(!location_configure(&layout, portable, false));
+    // Force a failure at the last step, after all data has been copied and verified.
+    HANDLE held = CreateFileW(layout.file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(held != INVALID_HANDLE_VALUE && !location_configure(&layout, moved, false));
+    CloseHandle(held);
+    assert(location_empty(moved));
+    assert(location_read(&layout, active, false) && !wcscmp(active, layout.standard));
+    assert(location_configure(&layout, moved, false));
+    assert(location_read(&layout, active, true) && !wcscmp(active, moved));
+    assert(swprintf(file, MAX_PATH, L"%ls\\anidesk.db", moved) > 0 && storage_valid_copy(file));
+    copy = storage_read(file);
+    assert(copy && scalar(copy, "SELECT count(*) FROM browser_watch_progress WHERE last_position_seconds=505.5") == 1);
+    sqlite3_close(copy);
+    assert(swprintf(file, MAX_PATH, L"%ls\\settings.ini", moved) > 0 && GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES);
+    assert(swprintf(file, MAX_PATH, L"%ls\\covers\\a.jpg", moved) > 0 && GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES);
+    assert(swprintf(file, MAX_PATH, L"%ls\\backups", moved) > 0 && !location_empty(file));
+    assert(swprintf(file, MAX_PATH, L"%ls\\anidesk.db", layout.standard) > 0 && storage_valid_copy(file));
+    assert(scalar(db, "SELECT count(*) FROM follow_records") == 3);
+    puts("Data relocation passed (legacy, WAL, custom Unicode directory, no nesting/overwrite, rollback, covers and backups).");
     sqlite3_close(db);
 
     SyncReport online = sync_schedule(database, fake_request, &network, NULL);

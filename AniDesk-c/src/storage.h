@@ -16,6 +16,9 @@ bool storage_exec(sqlite3 *db, const char *sql);
 bool storage_has_table(sqlite3 *db, const char *name);
 sqlite3 *storage_read(const wchar_t *database);
 sqlite3 *storage_open(const wchar_t *database);
+bool storage_import_portable(const wchar_t *source, const wchar_t *database, const wchar_t *preferences);
+bool storage_valid_copy(const wchar_t *path);
+bool storage_copy_database(const wchar_t *database, const wchar_t *destination);
 bool storage_snapshot(const wchar_t *database, const wchar_t *directory, const wchar_t *reason);
 
 #endif

@@ -36,6 +36,9 @@ Python 桌面端改动运行 `.\.venv\Scripts\python.exe -m pytest .\anidesk_py\
 
 ## 发布 C 版
 
-从待发布提交的 `AniDesk-c/` 目录构建并通过 C 版测试。在干净目录运行 EXE 的 `--prepare-data` 和 `--preview`，验证数据初始化与界面渲染。为已验证的提交创建对应的 `c-vX.Y.Z` 标签。发布时附上 C 版 EXE、配套扩展 ZIP、SHA-256 校验文件和依赖许可资料。试用版本在 GitHub Releases 标记为 Pre-release。[C 版构建与使用说明](AniDesk-c/README.md)
+1. 在 `AniDesk-c/` 下核对 `src/app.rc` 与 `src/app.manifest` 的版本，更新下载链接和说明。安装器从主程序读取产品版本。
+2. **安装版**运行 `.\build.ps1 -Installed -TestBrowser -Preview` 和 `.\package.ps1 -SkipBuild -SmokeTest`，检查安装、迁移、升级及卸载后数据保留。确认 `build/AniDesk-Setup-x64.exe` 的版本与主程序一致。安装包内含浏览器扩展。
+3. **便携版**运行 `.\build.ps1 -TestBrowser -Preview`，在干净目录验证 EXE 的 `--prepare-data` 和 `--preview`。另行打包扩展，ZIP 根目录应直接包含 `manifest.json`。
+4. 为合入 `main` 并通过验证的提交创建 `c-vX.Y.Z` 标签。上传对应版本的安装包或便携版文件、SHA-256 校验文件和依赖许可资料。试用版本在 GitHub Releases 标记为 Pre-release。发布后从公开链接下载附件并核对哈希。[C 版构建与使用说明](AniDesk-c/README.md)
 
 单独更新说明或截图时，合并文档提交即可。后续修复已发布的软件时，使用新的版本号与标签。Python 版开发环境和打包命令见 [桌面端开发文档](anidesk_py/README.md)。

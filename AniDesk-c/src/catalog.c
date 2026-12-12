@@ -161,6 +161,31 @@ bool catalog_search(Catalog *catalog, const wchar_t *query, LibraryItems *items)
     return ok;
 }
 
+bool catalog_saved_covers(const wchar_t *database, unsigned scope, LibraryItems *items)
+{
+    const char sql[] = "SELECT DISTINCT a.cover_url FROM anime a WHERE a.cover_url<>'' AND coalesce(a.cover_data,'')=''"
+        " AND ((?1 AND EXISTS(SELECT 1 FROM follow_records f WHERE f.anime_id=a.id))"
+        " OR (?2 AND EXISTS(SELECT 1 FROM backlog_records b WHERE b.anime_id=a.id))"
+        " OR (?3 AND EXISTS(SELECT 1 FROM archive_records r WHERE r.anime_id=a.id)))";
+    sqlite3 *db = storage_read(database);
+    sqlite3_stmt *row = NULL;
+    int state = db ? sqlite3_prepare_v2(db, sql, -1, &row, NULL) : SQLITE_CANTOPEN;
+    if (state == SQLITE_OK) state = sqlite3_bind_int(row, 1, (scope & COVERS_FOLLOWING) != 0);
+    if (state == SQLITE_OK) state = sqlite3_bind_int(row, 2, (scope & COVERS_BACKLOG) != 0);
+    if (state == SQLITE_OK) state = sqlite3_bind_int(row, 3, (scope & COVERS_ARCHIVE) != 0);
+    while (state == SQLITE_OK && (state = sqlite3_step(row)) == SQLITE_ROW) {
+        const char *url = (const char *)sqlite3_column_text(row, 0);
+        LibraryItem item = {.cover_url = url ? storage_wide(url) : NULL};
+        storage_cover_name(url, item.cover_key);
+        state = item.cover_url && library_append_item(items, &item) ? SQLITE_OK : SQLITE_NOMEM;
+        library_free_item(&item);
+    }
+    sqlite3_finalize(row);
+    sqlite3_close(db);
+    if (state != SQLITE_DONE) library_free_items(items);
+    return state == SQLITE_DONE;
+}
+
 static bool cache_folder(wchar_t *folder, size_t capacity, const wchar_t *directory)
 {
     DWORD attributes = GetFileAttributesW(directory);
