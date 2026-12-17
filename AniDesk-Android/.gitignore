@@ -1,0 +1,24 @@
+*.iml
+.gradle/
+.idea/
+.kotlin/
+local.properties
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+# Signing credentials and per-device state
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.dpapi
+*.properties.local
+keystore.properties
+signing.properties
+.env*
+*.db*
+*.log

@@ -1,6 +1,17 @@
-# AniDesk · 桌面追番手账
+# AniDesk · Windows 和 Android 追番手账
 
-今晚哪部更新？上次关掉播放页时看到哪儿了？AniDesk 把新番的放送日历、旧番的观看进度和看完后的感想放在一个 Windows 桌面应用里，个人记录保存在本机。
+今晚哪部更新？上次看到哪一集、哪一秒？Windows 版把放送日历、补番进度和看完后的感想保存在电脑上。Android 版可以在手机上找番、管理播放地址和续播，通过自建的 ani-sync 保存名单和观看进度。
+
+## Android 和树莓派
+
+| 下载 | 用途 |
+| --- | --- |
+| [Android v0.6.0 APK · 预览](https://github.com/lty071/AniDesk/releases/download/android-v0.6.0/AniDesk-Android-v0.6.0.apk) | Android 8.0 及以上。[安装与连接](AniDesk-Android/README.md) |
+| [ani-sync v0.2.0 部署包](https://github.com/lty071/AniDesk/releases/download/android-v0.6.0/ani-sync-v0.2.0.zip) | 在树莓派用 Docker Compose 部署同步服务。[搭建指南](ani-sync/README.md) |
+
+**第一次使用手机端**　先部署服务，生成自己的访问令牌。在手机「设置」里填写服务地址和令牌，测试连接并保存，再从「发现」添加作品。手机端需要自建服务，已发布的 Windows 版数据不会自动导入。[发行说明和校验文件](https://github.com/lty071/AniDesk/releases/tag/android-v0.6.0)
+
+## Windows
 
 | Windows x64 下载 | 使用方式 |
 | --- | --- |

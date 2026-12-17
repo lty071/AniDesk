@@ -1,0 +1,19 @@
+services:
+  ani-sync:
+    build: .
+    image: ani-sync:0.2.0
+    restart: unless-stopped
+    ports:
+      - "${ANI_SYNC_BIND:-127.0.0.1}:8000:8000"
+    env_file:
+      - .env
+    environment:
+      ANI_SYNC_DB: /data/ani-sync.db
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
