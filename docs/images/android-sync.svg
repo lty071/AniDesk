@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="342" viewBox="0 0 1120 342" role="img" aria-labelledby="title desc">
+  <title id="title">AniDesk Android 和自建服务如何分工</title>
+  <desc id="desc">手机保存播放地址，向树莓派上的 ani-sync 同步追番、补番名单和观看进度。服务端向 Bangumi 获取番剧资料和封面。</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.25">
+      <stop stop-color="#fff3f6"/><stop offset=".52" stop-color="#faf9f4"/><stop offset="1" stop-color="#eaf6ff"/>
+    </linearGradient>
+    <linearGradient id="board" x2=".85" y2="1">
+      <stop stop-color="#138679"/><stop offset="1" stop-color="#075b59"/>
+    </linearGradient>
+    <pattern id="pins" width="8" height="9" patternUnits="userSpaceOnUse"><circle cx="4" cy="4.5" r="2.4" fill="#ffd58e"/></pattern>
+  </defs>
+  <rect width="1120" height="342" rx="22" fill="url(#bg)"/>
+  <g font-family="'Segoe UI','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" text-anchor="middle">
+    <g transform="translate(166 98)">
+      <rect x="-84" y="-63" width="168" height="136" rx="66" fill="#ffe2e9"/>
+      <rect x="-39" y="-63" width="78" height="136" rx="15" fill="#3d2431"/>
+      <rect x="-34" y="-58" width="68" height="126" rx="11" fill="#fffafa"/>
+      <path d="M-10 -51H10" stroke="#402333" stroke-width="4" stroke-linecap="round"/>
+      <rect x="-26" y="-35" width="52" height="49" rx="10" fill="#b03a5b"/>
+      <path d="M-7 -22L12 -10 -7 1Z" fill="#fff"/>
+      <path d="M-23 28H23M-23 41H9" stroke="#d991a7" stroke-width="6" stroke-linecap="round"/>
+      <path d="M-11 60H11" stroke="#402333" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(560 104)">
+      <ellipse rx="102" ry="73" fill="#dcf0ea"/>
+      <rect x="-73" y="-49" width="146" height="100" rx="11" fill="url(#board)"/>
+      <rect x="-59" y="-43" width="79" height="18" rx="3" fill="#173538"/>
+      <rect x="-58" y="-43" width="78" height="18" fill="url(#pins)"/>
+      <g fill="none" stroke="#8bdbbf" stroke-width="2.5">
+        <path d="M-58 3H-40L-30 13H4L27 -10H48M-21 40V4H12L28 20H51M-53 32H-34L-20 18"/>
+      </g>
+      <rect x="-29" y="-15" width="41" height="39" rx="6" fill="#153c45" stroke="#70ae9c" stroke-width="3"/>
+      <g fill="#d6e4e2" stroke="#799894" stroke-width="2">
+        <rect x="37" y="-35" width="42" height="34" rx="3"/><rect x="37" y="10" width="42" height="30" rx="3"/>
+        <rect x="-55" y="39" width="26" height="16" rx="3"/><rect x="-5" y="39" width="26" height="16" rx="3"/>
+      </g>
+      <circle cx="-57" cy="17" r="4" fill="#ffd58e"/><circle cx="-46" cy="17" r="4" fill="#a6f5d0"/>
+    </g>
+    <g transform="translate(954 103)">
+      <ellipse rx="90" ry="72" fill="#d6eafc"/>
+      <g transform="rotate(-14)"><rect x="-58" y="-51" width="78" height="101" rx="9" fill="#5089bf"/></g>
+      <g transform="rotate(12)"><rect x="-13" y="-44" width="72" height="98" rx="10" fill="#8ab4dc"/></g>
+      <rect x="-39" y="-56" width="78" height="116" rx="9" fill="#fff"/>
+      <rect x="-32" y="-48" width="64" height="67" rx="5" fill="#a7ddf3"/>
+      <circle cx="14" cy="-31" r="9" fill="#fff3b3"/>
+      <path d="M-32 1L-9 -23 10 -1 21 -9 32 2V16Q32 19 28 19H-28Q-32 19 -32 16Z" fill="#377c9a"/>
+      <path d="M-26 32H26M-26 45H8" stroke="#6795c1" stroke-width="6" stroke-linecap="round"/>
+    </g>
+    <g stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke="#9c405c" d="M264 113H433L422 102M433 113L422 124M433 138H264L275 127M264 138L275 149"/>
+      <path stroke="#33668b" d="M844 125H688L700 113M688 125L700 137"/>
+    </g>
+    <g font-size="20" font-weight="600">
+      <text x="348" y="84" fill="#943b56">同步名单与进度</text>
+      <text x="766" y="91" fill="#275d83">获取资料和封面</text>
+    </g>
+    <g fill="#233643" font-size="28" font-weight="700">
+      <text x="166" y="220">Android</text>
+      <text x="560" y="220">树莓派 · ani-sync</text>
+      <text x="954" y="220">Bangumi</text>
+    </g>
+    <g font-size="20" fill="#465961">
+      <text x="166" y="261">选集、播放、续看</text>
+      <text x="166" y="294">播放地址留在本机</text>
+      <text x="560" y="261">保存追番、补番和观看记录</text>
+      <text x="560" y="294">缓存番剧目录和缩略图</text>
+      <text x="954" y="261">季度目录和搜索</text>
+      <text x="954" y="294">作品详情与海报</text>
+    </g>
+  </g>
+</svg>
